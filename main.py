@@ -8,12 +8,13 @@ from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
 import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
+from display_processing import DisplayAverage
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.1')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.2')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -71,33 +72,41 @@ class Window(Q.QMainWindow):
         self.show_low_coherence.setChecked(False)
         self.show_low_coherence.setToolTip('Show low-confidence magnitude as a dim line. EQ analysis still uses its own coherence rules.')
         acquisition.addWidget(self.show_low_coherence)
+        self.stable_display=Q.QCheckBox('Stable display'); self.stable_display.setChecked(True); self.stable_display.setToolTip('350 ms visual smoothing only; captures and export remain raw'); acquisition.addWidget(self.stable_display)
         acquisition.addStretch()
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
         self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None
-        self.smoothing = {}
-        frequencies=[20,31.5,63,125,250,500,1000,2000,4000,8000,16000,20000]
+        self.smoothing = {}; self.display_average=DisplayAverage(); self.display_context=None
+        frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
-        for k,title,unit,yrange in [('phase','PHASE','°',(-180,180)),('mag','MAGNITUDE','dB',(-30,20)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
+        minor=[(float(np.log10(f*2**(j/3))),'') for f in [15.75]+frequencies for j in (1,2) if 20<=f*2**(j/3)<=20000]
+        for k,title,unit,yrange in [('phase','PHASE','Phase (deg)',(-180,180)),('mag','MAGNITUDE','Level (dB)',(-18,18)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
             pane=Q.QFrame(); pane.setObjectName('plotPanel')
             v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0)
             header = Q.QHBoxLayout()
             v.addLayout(header)
-            header.addWidget(self.heading(title), 1)
+            label=Q.QLabel(title.title()); label.setObjectName('plotTitle'); header.addWidget(label,1)
             if k in ('phase', 'mag', 'coh'):
                 smoothing = Q.QComboBox()
                 smoothing.setAccessibleName(f'{title} smoothing')
                 for label, bands in [('Off', 0), ('1/24 octave', 24), ('1/12 octave', 12),
                                      ('1/6 octave', 6), ('1/3 octave', 3), ('1/2 octave', 2)]:
                     smoothing.addItem(label, bands)
-                smoothing.setCurrentIndex({'phase': 0, 'mag': 2, 'coh': 2}[k])
-                header.addWidget(Q.QLabel('Smoothing'))
+                smoothing.setCurrentIndex({'phase': 3, 'mag': 3, 'coh': 2}[k])
+                smoothing.setObjectName('plotSmoothing')
+                smoothing.setToolTip('Fractional octave display smoothing; does not change captured data')
                 header.addWidget(smoothing)
                 self.smoothing[k] = smoothing
             g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
-            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.24)
+            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.16)
             g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
-            axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks])
+            axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks,minor])
+            if k=='phase': g.getAxis('left').setTicks([[(v,str(v)) for v in range(-180,181,30)]])
+            elif k=='mag': g.getAxis('left').setTicks([[(v,str(v)) for v in range(-60,61,3)]])
+            g.getViewBox().disableAutoRange()
+            if k=='mag':
+                zero=pg.InfiniteLine(pos=0,angle=0,movable=False,pen=pg.mkPen('#94999c',width=1)); g.addItem(zero,ignoreBounds=True)
             for axis_name in ('left','bottom'):
                 ax=g.getAxis(axis_name); ax.setPen(pg.mkPen('#666666')); ax.setTextPen(pg.mkPen('#c7c7c7'))
             g.getAxis('left').setWidth(54); g.getPlotItem().hideButtons()
@@ -107,7 +116,7 @@ class Window(Q.QMainWindow):
         self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
         impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
         il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
-        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#000000'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.24); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
+        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#000000'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
         self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
         self.graph_split.insertWidget(0,impulse_pane); self.impulse_pane=impulse_pane
         mag=self.plots['mag'].getPlotItem(); mag.showAxis('right'); mag.getAxis('right').setLabel('Coherence (%)'); mag.getAxis('right').setWidth(54)
@@ -121,7 +130,7 @@ class Window(Q.QMainWindow):
 
         right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(205); right.setMaximumWidth(285)
         s=Q.QVBoxLayout(right); s.setContentsMargins(4,4,4,4); s.setSpacing(4)
-        self.held=False; self.peak_max=None; self.track_at=0.; self.started_at=None; self.elapsed=0.
+        self.held=False; self.rms_max=None; self.track_at=0.; self.started_at=None; self.elapsed=0.
         self.modes=Q.QButtonGroup(self)
         mode=Q.QHBoxLayout(); mode.setSpacing(3); s.addLayout(mode)
         self.real_mode=self.button(mode,'Real Time',lambda:self.set_view('tf'))
@@ -132,13 +141,13 @@ class Window(Q.QMainWindow):
 
         level_box=Q.QFrame(); level_box.setObjectName('stripMeter'); s.addWidget(level_box)
         lv=Q.QVBoxLayout(level_box); lv.setContentsMargins(6,3,6,4); lv.setSpacing(2)
-        src=Q.QHBoxLayout(); src.addStretch(); self.meter_source=Q.QComboBox(); self.meter_source.addItems(['MIC','REF']); self.meter_source.setToolTip('Input sample peak, not acoustic SPL'); src.addWidget(self.meter_source); lv.addLayout(src)
+        src=Q.QHBoxLayout(); src.addStretch(); self.meter_source=Q.QComboBox(); self.meter_source.addItems(['MIC','REF']); self.meter_source.setToolTip('Smoothed input RMS (400 ms time constant), not acoustic SPL'); src.addWidget(self.meter_source); lv.addLayout(src)
         meter_row=Q.QHBoxLayout(); lv.addLayout(meter_row)
-        self.peak_value=Q.QLabel('—'); self.peak_value.setObjectName('peakValue'); self.peak_value.setAlignment(C.Qt.AlignmentFlag.AlignCenter); meter_row.addWidget(self.peak_value,1)
-        unit=Q.QLabel('dBFS Peak'); meter_row.addWidget(unit)
-        mx=Q.QHBoxLayout(); mx.addStretch(); self.peak_label=Q.QLabel('Max —'); mx.addWidget(self.peak_label)
-        self.reset_peak=self.button(mx,'●',self.clear_peak); self.reset_peak.setObjectName('tinyButton'); self.reset_peak.setFixedWidth(19); self.reset_peak.setToolTip('Reset peak hold'); lv.addLayout(mx)
-        self.meter_source.currentIndexChanged.connect(self.clear_peak)
+        self.rms_value=Q.QLabel('—'); self.rms_value.setObjectName('rmsValue'); self.rms_value.setAlignment(C.Qt.AlignmentFlag.AlignCenter); meter_row.addWidget(self.rms_value,1)
+        unit=Q.QLabel('dBFS RMS'); meter_row.addWidget(unit)
+        mx=Q.QHBoxLayout(); mx.addStretch(); self.rms_label=Q.QLabel('Max RMS —'); mx.addWidget(self.rms_label)
+        self.reset_rms=self.button(mx,'●',self.clear_rms); self.reset_rms.setObjectName('tinyButton'); self.reset_rms.setFixedWidth(19); self.reset_rms.setToolTip('Reset maximum RMS'); lv.addLayout(mx)
+        self.meter_source.currentIndexChanged.connect(self.clear_rms)
 
         tf=Q.QFrame(); tf.setObjectName('stripGroup'); s.addWidget(tf,1)
         t=Q.QVBoxLayout(tf); t.setContentsMargins(6,5,6,6); t.setSpacing(4)
@@ -189,7 +198,7 @@ class Window(Q.QMainWindow):
         self.noise_play=self.button(gline,'Off',lambda:None); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.toggled.connect(self.set_noise); self.noise_play.setEnabled(False); self.noise_play.setFixedWidth(34)
         self.noise_level.valueChanged.connect(lambda _:self.set_noise(self.noise_play.isChecked()))
         gout=Q.QHBoxLayout(); gout.setSpacing(3); gn.addLayout(gout); gout.addWidget(Q.QLabel('Output'))
-        self.noise_output=Q.QSpinBox(); self.noise_output.setMinimum(1); gout.addWidget(self.noise_output,1)
+        self.noise_output=Q.QSpinBox(); self.noise_output.setRange(1,2); self.noise_output.setValue(2); gout.addWidget(self.noise_output,1)
         self.button(gout,'−',lambda:self.noise_level.stepDown()).setToolTip('Reduce generator level by 1 dB')
         self.button(gout,'+',lambda:self.noise_level.stepUp()).setToolTip('Increase generator level by 1 dB')
         self.output_device=Q.QComboBox(); self.output_device.setPlaceholderText('Select matching output'); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
@@ -210,13 +219,14 @@ class Window(Q.QMainWindow):
         self.auto_device.toggled.connect(self.auto_device_changed)
         if '--safe-audio' in sys.argv:
             safe=Q.QLabel('Safe audio mode · ASIO disabled'); safe.setWordWrap(True); m.addWidget(safe)
-        self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
+        self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setRange(1,2); self.mic.setRange(1,2); self.ref.setValue(2); self.mic.setValue(1)
         form=Q.QFormLayout(); m.addLayout(form)
         for label,w in [('Reference (electrical loopback)',self.ref),('Measurement (microphone)',self.mic)]: form.addRow(label,w)
         self.swap_btn=self.button(m,'Swap REF / MIC',self.swap_channels)
         self.route_btn=self.button(m,'Check routing / delay (no change)',self.check_routing); self.route_btn.setEnabled(False)
         self.route_note=Q.QLabel('REF = electrical stimulus; MIC = measured response. Compare the physical input numbers with Smaart.'); self.route_note.setWordWrap(True); m.addWidget(self.route_note)
         self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
+        self.noise_pair.setToolTip('Confirm the physical wiring: OUT 1 to line IN 2, OUT 2 to loudspeaker. Output stays muted until On.')
         self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn]
         self.output_device.currentIndexChanged.connect(self.output_channels)
         self.noise_arm.toggled.connect(self.output_channels)
@@ -259,6 +269,7 @@ class Window(Q.QMainWindow):
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
         self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
         self.button(footer,'Capture',self.capture); self.button(footer,'Reset Avg',self.reset_average); self.button(footer,'Spectrum View',lambda:self.set_view('rta')); self.button(footer,'TF View',lambda:self.set_view('tf')); self.button(footer,'Reset zoom',self.reset_zoom)
+        self.button(footer,'dB +',lambda:self.zoom_db(.8)); self.button(footer,'dB −',lambda:self.zoom_db(1.25))
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
         self.list.itemSelectionChanged.connect(self.clear_analysis)
@@ -270,6 +281,7 @@ class Window(Q.QMainWindow):
             smoothing.currentIndexChanged.connect(self.redraw)
         self.plot_coherence.valueChanged.connect(self.redraw)
         self.show_low_coherence.toggled.connect(self.redraw)
+        self.stable_display.toggled.connect(self.redraw)
         self.timer = C.QTimer(self)
         self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
@@ -296,9 +308,9 @@ class Window(Q.QMainWindow):
     def show_timer(self):
         self.timer_label.setVisible(self.timer_label.isHidden())
 
-    def clear_peak(self,*_):
-        self.peak_max=None
-        self.peak_label.setText('Max —'); self.peak_value.setText('—')
+    def clear_rms(self,*_):
+        self.rms_max=None
+        self.rms_label.setText('Max RMS —'); self.rms_value.setText('—')
 
     def set_average_depth(self,text):
         if self.engine and self.audio_state=='running':
@@ -339,11 +351,14 @@ class Window(Q.QMainWindow):
         self.real_mode.setChecked(mode!='impulse'); self.impulse_mode.setChecked(mode=='impulse')
         self.modes.setExclusive(True)
         self.impulse_pane.setVisible(mode!='rta')
-        self.graph_split.setSizes({'tf':[140,330,350,0,0],'rta':[0,0,0,0,800],'all':[120,220,240,90,180],'impulse':[800,0,0,0,0]}[mode])
+        self.graph_split.setSizes({'tf':[145,315,330,0,0],'rta':[0,0,0,0,800],'all':[120,220,240,90,180],'impulse':[800,0,0,0,0]}[mode])
         self.redraw()
 
+    def zoom_db(self,factor):
+        vb=self.plots['mag'].getViewBox(); lo,hi=vb.viewRange()[1]; mid=(lo+hi)/2; half=float(np.clip((hi-lo)*factor/2,3,60)); vb.setYRange(mid-half,mid+half,padding=0)
+
     def reset_zoom(self):
-        for k,yrange in [('phase',(-180,180)),('mag',(-30,20)),('coh',(0,100)),('rta',(-120,0))]:
+        for k,yrange in [('phase',(-180,180)),('mag',(-18,18)),('coh',(0,100)),('rta',(-120,0))]:
             g=self.plots[k]; g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
 
     def read_cursor(self,k,pos):
@@ -385,19 +400,19 @@ class Window(Q.QMainWindow):
         phase = plot_value('phase', '°', 1) or '— °'
         self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
-    def update_meters(self,levels=None,peaks=None):
+    def update_meters(self,levels=None):
         for i,meter in enumerate(self.meters):
             value=float(levels[i]) if levels is not None else float('-inf')
             finite=np.isfinite(value)
             meter.setValue(int(np.clip((value+60)*10,0,600)) if finite else 0)
             self.levels[i].setText(f'{value:.0f}' if finite else '—')
-        if peaks is None:
-            self.peak_value.setText('—'); return
-        value=float(peaks[1 if self.meter_source.currentText()=='MIC' else 0])
+        if levels is None:
+            self.rms_value.setText('—'); return
+        value=float(levels[1 if self.meter_source.currentText()=='MIC' else 0])
         if np.isfinite(value):
-            self.peak_max=value if self.peak_max is None else max(self.peak_max,value)
-            self.peak_value.setText(f'{value:.1f}'); self.peak_label.setText(f'Max {self.peak_max:.1f}')
-        else: self.peak_value.setText('—')
+            self.rms_max=value if self.rms_max is None else max(self.rms_max,value)
+            self.rms_value.setText(f'{value:.1f}'); self.rms_label.setText(f'Max RMS {self.rms_max:.1f}')
+        else: self.rms_value.setText('—')
 
     def button(self,layout,label,fn):
         b=Q.QPushButton(label); b.clicked.connect(fn); layout.addWidget(b); return b
@@ -495,7 +510,7 @@ class Window(Q.QMainWindow):
     def output_channels(self,*_):
         d=self.output_device.currentData(); outputs=d[1] if d else 0
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
-        self.noise_output.setMaximum(max(1,outputs))
+        self.noise_output.setMaximum(max(2,outputs) if not outputs else outputs)
         self.output_device.setEnabled(idle and self.output_device.count()>0); self.noise_arm.setEnabled(idle and outputs>0)
         self.noise_output.setEnabled(idle and outputs>0 and self.noise_arm.isChecked())
         self.noise_pair.setEnabled(idle and outputs>1 and self.noise_arm.isChecked())
@@ -540,7 +555,7 @@ class Window(Q.QMainWindow):
             output=self.output_device.currentData()
             noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() and output else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
-            eng.dsp.average_depth=int(self.average.currentText()); self.clear_peak(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
+            eng.dsp.average_depth=int(self.average.currentText()); self.clear_rms(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
             logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s REF=%s MIC=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None,self.ref.value(),self.mic.value())
             self.route_note.setText(f'REF input {self.ref.value()} / MIC input {self.mic.value()}. Run Check routing with broadband signal present.')
             eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked(),output_device=output[0] if noise_output is not None else None)
@@ -638,7 +653,7 @@ class Window(Q.QMainWindow):
             if now-self.last_meter_at>=.15:
                 self.last_meter_at=now
                 self.status.setText(f"{'HOLD' if self.held else 'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | FFT {e.frames} | IN gaps {e.input_gaps} | OUT gaps {e.output_gaps} | Queue {e.queue_gaps}"+(' | CLIP!' if e.clipping else ''))
-                self.update_meters(e.levels,e.peaks)
+                self.update_meters(e.levels)
                 if e.frames<4 and not self.held:
                     self.impulse_note.setText('Waiting for continuous REF/MIC signal and averaging')
                 if e.output_gaps or e.input_gaps or e.queue_gaps:
@@ -655,7 +670,7 @@ class Window(Q.QMainWindow):
                 if ok: callback(result)
                 else: self.err(result)
         except queue.Empty: pass
-    def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None):
+    def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None, live_key=None):
         bands = self.smoothing[kind].currentData() if kind in self.smoothing else 0
         phase = kind == 'phase'
         gated = kind in ('phase', 'mag')
@@ -683,12 +698,18 @@ class Window(Q.QMainWindow):
             if faint_curve is not None:
                 faint_curve.setData(frequencies, values)
             values = np.where(coherence >= threshold, values, np.nan)
+        if live_key is not None and self.stable_display.isChecked():
+            values=self.display_average.apply(live_key,frequencies,values,time.monotonic(),phase)
         if phase:
             values = values.copy()
             values[1:][np.abs(np.diff(values)) > 180] = np.nan
         curve.setData(frequencies, values)
 
     def redraw(self,*_,live_only=False):
+        if not live_only or self.live is None: self.display_average.clear(); self.display_context=None
+        if self.live is not None:
+            context=(self.live.fs,self.live.delay_samples,len(self.live.f),self.engine.input_epoch if self.engine else None)
+            if context!=self.display_context: self.display_average.clear(); self.display_context=context
         entries=[]
         if self.live is not None: entries.append(('live',self.live))
         for i,t in enumerate(() if live_only else self.traces):
@@ -719,7 +740,7 @@ class Window(Q.QMainWindow):
                     elif not live_only:
                         self.curves[faint_key].setPen(pg.mkPen(color, width=1))
                     faint_curve = self.curves[faint_key]
-                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask], faint_curve)
+                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask], faint_curve, live_key=key if live_only and id=='live' else None)
         if self.preview and not live_only:
             t,filters=self.preview; d,ph=eq_curve(t.f,t.fs,filters); mask=t.f>0
             for k,y in [('mag',t.mag+d),('phase',(t.phase+ph+180)%360-180)]:
@@ -745,6 +766,7 @@ class Window(Q.QMainWindow):
             if len(f)>1:
                 grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),768)
                 values=uniform_filter1d(np.interp(grid,np.log10(f),values),size=9)
+                if live_only and t is self.live and self.stable_display.isChecked(): values=self.display_average.apply('coherence-overlay',grid,values,now=time.monotonic())
                 self.coh_overlay.setData(grid,values)
             else: self.coh_overlay.setData([],[])
         now=time.monotonic()
@@ -948,6 +970,8 @@ QWidget { background:#202426; color:#e1e1e1; font-family:'Segoe UI'; font-size:1
 QFrame#panel { background:#1c2022; border:1px solid #464646; }
 QFrame#plotPanel { background:#000; border:1px solid #444; }
 QLabel { background:transparent; }
+QLabel#plotTitle { background:#000; color:#eee; font-weight:bold; padding:3px 8px; font-size:12px; }
+QComboBox#plotSmoothing { background:#090909; border:1px solid #62686b; padding:1px 4px; }
 QLabel#heading { background:#272d30; color:#ddd; padding:4px 6px; font-size:11px; font-weight:bold; }
 QLabel#muted { color:#aaa; font-size:11px; }
 QLabel#level { color:#a5e5a5; font-family:Consolas; font-size:11px; }
@@ -974,7 +998,7 @@ QFrame#stripGroup { background:#1c2022; border:1px solid #657078; border-radius:
 QFrame#stripMeter { background:#090b0c; border:1px solid #657078; border-radius:5px; }
 QFrame#engineCard { background:#444c4f; border:1px solid #47a33c; border-radius:3px; }
 QLabel#stripTitle { color:#f2f2f2; border-bottom:1px solid #485156; padding:4px; font-size:12px; }
-QLabel#peakValue { color:#fff; font-size:26px; font-weight:bold; }
+QLabel#rmsValue { color:#fff; font-size:26px; font-weight:bold; }
 QLabel#miniLevel { font-size:10px; color:#c9d0d1; }
 QLabel#engineLed { font-size:18px; color:#666; }
 QFrame#controlStrip QPushButton { background:#626b70; border:1px solid #424b50; padding:2px 4px; min-height:17px; font-size:11px; }

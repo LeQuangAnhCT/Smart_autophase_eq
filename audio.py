@@ -9,6 +9,7 @@ import numpy as np
 from scipy import signal
 import sounddevice as sd
 from dsp import Analyzer
+from display_processing import RMSMeter
 
 def pink_noise(fs):
     """Periodic, band limited pink noise normalized to unit peak."""
@@ -27,7 +28,7 @@ class AudioEngine:
         self._state_lock = threading.RLock()
         self._state = 'new'
         self.noise_gain = 0.
-        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
+        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.rms_meter=RMSMeter(fs); self.track_enabled=False; self._track_candidate=None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=128); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
         if self.stop_event.is_set(): return
@@ -201,15 +202,14 @@ class AudioEngine:
                     self.stop_event.set()
                 continue
             if epoch!=seen:
-                seen=epoch; self.dsp.clear(); self.latest=None; self.frames=0
+                seen=epoch; self.dsp.clear(); self.latest=None; self.frames=0; self.rms_meter.clear()
                 self._track_candidate=None
             if epoch!=self.input_epoch:
                 # Discard only obsolete blocks, preserve the next continuous segment.
                 self.latest=None; self.frames=0; continue
-            self.levels=tuple(20*np.log10(np.maximum(np.sqrt(np.mean(data**2,axis=0)),1e-9)))
-            peak=np.max(np.abs(data),axis=0)
-            self.peaks=tuple(20*np.log10(np.maximum(peak,1e-9)))
-            self.clipping=bool(np.max(peak)>=.999)
+            self.levels=self.rms_meter.update(data)
+            # Instantaneous maximum is used only for clipping protection.
+            self.clipping=bool(np.max(np.abs(data))>=.999)
             if self.clipping:
                 self.latest=None; self.frames=0; self.dsp.clear(); continue
             try:
