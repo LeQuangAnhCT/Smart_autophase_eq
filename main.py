@@ -18,7 +18,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.8')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.9')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -46,7 +46,7 @@ class Window(Q.QMainWindow):
         l.addWidget(self.heading('TRANSFER FUNCTION'))
         session_header=Q.QHBoxLayout(); l.addLayout(session_header); session_header.addWidget(Q.QLabel('Session Data'),1)
         self.button(session_header,'⋯',self.trace_menu).setToolTip('Trace visibility and selection')
-        self.list=Q.QListWidget(); self.list.setTextElideMode(C.Qt.TextElideMode.ElideRight); self.list.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
+        self.list=Q.QListWidget(); self.list.setDragEnabled(True); self.list.setDragDropMode(Q.QAbstractItemView.DragDropMode.DragOnly); self.list.setDefaultDropAction(C.Qt.DropAction.CopyAction); self.list.setTextElideMode(C.Qt.TextElideMode.ElideRight); self.list.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
         hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
         self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
         self.button(l,'Set role on selected',self.assign_role)
