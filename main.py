@@ -8,7 +8,7 @@ from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
 import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
-from display_processing import DisplayAverage, split_confidence, break_phase_wrap
+from display_processing import DisplayAverage, split_confidence, break_phase_wrap, RenderTransition
 from spectrum_processing import spectrum_values, spectrum_history_row
 from ui_theme import style_plot, STYLE as MODERN_STYLE
 from language_ui import LanguageUI
@@ -84,7 +84,7 @@ class Window(Q.QMainWindow):
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
         self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None
-        self.smoothing = {}; self.display_average=DisplayAverage(); self.display_context=None
+        self.smoothing = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
         frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         minor=[(float(np.log10(f*2**(j/3))),'') for f in [15.75]+frequencies for j in (1,2) if 20<=f*2**(j/3)<=20000]
@@ -321,7 +321,9 @@ class Window(Q.QMainWindow):
         self.timer = C.QTimer(self)
         self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(50)
+        self.timer.start(25)
+        self.render_timer=C.QTimer(self); self.render_timer.setTimerType(C.Qt.TimerType.PreciseTimer)
+        self.render_timer.timeout.connect(self.render_live_frame); self.render_timer.start(16)
         self.language_ui=LanguageUI(self,self.language_button)
         self.refresh(force=True)
         self.redraw()
@@ -755,7 +757,7 @@ class Window(Q.QMainWindow):
                 self.last_health_log=now
                 logging.info('Audio health: frames=%s ref=%.1f mic=%.1f input_gaps=%s output_gaps=%s queue_gaps=%s queue_depth=%s',e.frames,*e.levels,e.input_gaps,e.output_gaps,e.queue_gaps,e.blocks.qsize())
             current=e.latest if e.latest_epoch==e.input_epoch else None
-            if not self.held and current is not self.last and now-self.last_plot_at>=.10:
+            if not self.held and current is not self.last and now-self.last_plot_at>=.025:
                 self.last_plot_at=now; self.last=current; self.live=current; self.redraw(live_only=True)
         try:
             while True:
@@ -763,6 +765,11 @@ class Window(Q.QMainWindow):
                 if ok: callback(result)
                 else: self.err(result)
         except queue.Empty: pass
+    def render_live_frame(self):
+        if self.audio_state!='running' or self.held or not self.stable_display.isChecked(): return
+        now=time.monotonic()
+        if self.render_transition.moving(now): self.render_transition.draw(now,self.curves)
+
     def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None, live_key=None):
         bands = self.smoothing[kind].currentData() if kind in self.smoothing else 0
         phase = kind == 'phase'
@@ -792,6 +799,13 @@ class Window(Q.QMainWindow):
             now=time.monotonic()
             strong=self.display_average.apply(live_key,frequencies,strong,now,phase)
             if dim is not None and faint_curve is not None: dim=self.display_average.apply((live_key,'dim'),frequencies,dim,now,phase)
+        if live_key is not None and self.stable_display.isChecked():
+            now=time.monotonic()
+            self.render_transition.submit(live_key,curve,frequencies,strong,now,phase)
+            if faint_curve is not None and dim is not None:
+                self.render_transition.submit((*live_key,'dim'),faint_curve,frequencies,dim,now,phase)
+            self.render_transition.draw(now,self.curves)
+            return
         if phase:
             strong=break_phase_wrap(strong)
             if dim is not None: dim=break_phase_wrap(dim)
@@ -799,10 +813,10 @@ class Window(Q.QMainWindow):
         curve.setData(frequencies,strong)
 
     def redraw(self,*_,live_only=False):
-        if not live_only or self.live is None: self.display_average.clear(); self.display_context=None
+        if not live_only or self.live is None: self.display_average.clear(); self.render_transition.clear(); self.display_context=None
         if self.live is not None:
             context=(self.live.fs,self.live.delay_samples,len(self.live.f),self.engine.input_epoch if self.engine else None)
-            if context!=self.display_context: self.display_average.clear(); self.display_context=context
+            if context!=self.display_context: self.display_average.clear(); self.render_transition.clear(); self.display_context=context
         entries=[]
         if self.live is not None: entries.append(('live',self.live))
         for i,t in enumerate(() if live_only else self.traces):
@@ -818,7 +832,7 @@ class Window(Q.QMainWindow):
                 if k=='phase':
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
                 if key not in self.curves:
-                    self.curves[key] = g.plot(pen=pg.mkPen(t.color, width=1.5 if id == 'live' else 1), connect='finite')
+                    self.curves[key] = g.plot(pen=pg.mkPen(t.color, width=1), connect='finite')
                 elif not live_only:
                     self.curves[key].setPen(pg.mkPen(t.color, width=1.5 if id == 'live' else 1))
                 faint_curve = None
@@ -1077,7 +1091,7 @@ class Window(Q.QMainWindow):
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
     def closeEvent(self,event):
         if self.audio_state in ('starting','stopping'): event.ignore(); return
-        self.closing=True; self.timer.stop(); self.stop(); self.settings.hide()
+        self.closing=True; self.timer.stop(); self.render_timer.stop(); self.stop(); self.settings.hide()
         if self.spectro is not None:self.spectro.hide()
         event.accept()
 
