@@ -1,0 +1,148 @@
+"""Independent DSP implementation; no Smaart code or runtime required."""
+from dataclasses import dataclass
+import numpy as np
+from scipy import signal, optimize
+
+@dataclass
+class Trace:
+    f: np.ndarray
+    mag: np.ndarray
+    phase: np.ndarray
+    coh: np.ndarray
+    rta: np.ndarray
+    fs: int
+    delay_samples: int
+    name: str = 'Live'
+    color: str = '#51dfb6'
+    def clone(self, name, color):
+        return Trace(*(x.copy() for x in (self.f,self.mag,self.phase,self.coh,self.rta)),self.fs,self.delay_samples,name,color)
+
+class Analyzer:
+    def __init__(self, fs=48000, n=32768):
+        self.fs,self.n=fs,n
+        self.capacity=max(4*n, int(3*fs))
+        self.buf=np.zeros((self.capacity*2,2),np.float32)
+        self.pos=self.count=self.pending=0
+        self.delay=0
+        self.window=np.hanning(n)
+        self.f=np.fft.rfftfreq(n,1/fs)
+        self.reset_average()
+    def reset_average(self):
+        self.sxx=self.syy=self.sxy=None; self.frames=0
+    def clear(self):
+        self.pos=self.count=self.pending=0; self.reset_average()
+    def set_delay(self, samples):
+        if abs(samples)>self.fs//2: raise ValueError('Delay limit +/-500 ms')
+        self.delay=int(samples); self.reset_average(); self.pending=self.n
+    def history(self, n):
+        n=min(n,self.count); end=self.pos+self.capacity
+        return self.buf[end-n:end]
+    def push(self, data):
+        data=np.asarray(data,dtype=np.float32); n=len(data)
+        if n>self.capacity: data=data[-self.capacity:]; n=len(data)
+        first=min(n,self.capacity-self.pos)
+        for base in (0,self.capacity):
+            self.buf[base+self.pos:base+self.pos+first]=data[:first]
+            self.buf[base:base+n-first]=data[first:]
+        self.pos=(self.pos+n)%self.capacity; self.count=min(self.count+n,self.capacity); self.pending+=n
+        need=self.n+abs(self.delay)
+        if self.count<need or self.pending<self.n//4: return None
+        self.pending=0
+        a=self.history(need)
+        if self.delay>=0: x,y=a[:self.n,0],a[self.delay:self.delay+self.n,1]
+        else: x,y=a[-self.delay:-self.delay+self.n,0],a[:self.n,1]
+        X=np.fft.rfft(x*self.window); Y=np.fft.rfft(y*self.window)
+        xx=np.abs(X)**2; yy=np.abs(Y)**2; xy=Y*np.conj(X)
+        alpha=.18
+        if self.sxx is None: self.sxx,self.syy,self.sxy=xx,yy,xy
+        else:
+            self.sxx=(1-alpha)*self.sxx+alpha*xx; self.syy=(1-alpha)*self.syy+alpha*yy; self.sxy=(1-alpha)*self.sxy+alpha*xy
+        self.frames+=1
+        floor=max(float(np.max(self.sxx))*1e-10,1e-20)
+        valid=self.sxx>floor
+        H=np.divide(self.sxy,self.sxx,out=np.zeros_like(self.sxy),where=valid)
+        coh=np.clip(np.abs(self.sxy)**2/np.maximum(self.sxx*self.syy,1e-30),0,1)
+        coh[~valid]=0
+        if self.frames<4: coh[:]=0
+        mag=20*np.log10(np.maximum(np.abs(H),1e-9)); mag[~valid]=np.nan
+        phase=np.angle(H,deg=True); phase[~valid]=np.nan
+        amp=np.sqrt(self.syy)*2/self.window.sum(); amp[0]/=2; amp[-1]/=2
+        rta=20*np.log10(np.maximum(amp,1e-9))
+        return Trace(self.f.copy(),mag,phase,coh,rta,self.fs,self.delay)
+    def find_delay(self):
+        a=self.history(min(self.count,2*self.fs)).copy()
+        return estimate_delay(a[:,0],a[:,1],self.fs)
+
+def estimate_delay(x,y,fs,max_ms=500):
+    if len(x)<fs: raise ValueError('Need at least 1 second of continuous signal')
+    x=np.asarray(x,dtype=float); y=np.asarray(y,dtype=float)
+    x=x-x.mean(); y=y-y.mean()
+    if min(np.std(x),np.std(y))<1e-5: raise ValueError('Signal too quiet')
+    # Normalized linear cross-correlation; positive lag = MIC arrives later.
+    c=signal.correlate(y,x,method='fft'); lags=signal.correlation_lags(len(y),len(x))
+    maxlag=int(fs*max_ms/1000); mask=np.abs(lags)<=maxlag
+    lags=lags[mask]; c=c[mask]; n=len(x)
+    px=np.r_[0,np.cumsum(x*x)]; py=np.r_[0,np.cumsum(y*y)]
+    ax=np.maximum(-lags,0); ay=np.maximum(lags,0); length=n-np.abs(lags)
+    c=c/np.sqrt(np.maximum((px[ax+length]-px[ax])*(py[ay+length]-py[ay]),1e-30))
+    i=int(np.argmax(np.abs(c))); quality=float(abs(c[i])); lag=int(lags[i])
+    if quality<.12 or abs(lag)==maxlag: raise ValueError(f'Unreliable delay (correlation {quality:.2f}); use broadband noise / check routing')
+    return lag,quality
+
+def peq_response(f,fs,fc,gain,q):
+    A=10**(gain/40); w=2*np.pi*fc/fs; alpha=np.sin(w)/(2*q); c=np.cos(w)
+    b=np.array([1+alpha*A,-2*c,1-alpha*A]); a=np.array([1+alpha/A,-2*c,1-alpha/A]); z=np.exp(-2j*np.pi*f/fs)
+    return (b[0]+b[1]*z+b[2]*z*z)/(a[0]+a[1]*z+a[2]*z*z)
+
+def eq_curve(f,fs,filters):
+    h=np.ones(len(f),complex)
+    for p in filters: h*=peq_response(f,fs,p['frequency'],p['gain'],p['q'])
+    return 20*np.log10(np.maximum(abs(h),1e-12)),np.angle(h,deg=True)
+
+def propose_eq(t,lo=80,hi=12000,target=0,max_filters=5,min_coh=.8):
+    hi=min(hi,t.fs*.45)
+    if not 20<=lo<hi: raise ValueError('Invalid frequency range')
+    f=np.geomspace(lo,hi,300); source=(t.f>0)&np.isfinite(t.mag)
+    if source.sum()<10: raise ValueError('No valid trace')
+    mag=np.interp(np.log(f),np.log(t.f[source]),t.mag[source]); coh=np.interp(f,t.f,t.coh)
+    valid=(coh>=min_coh)&(f>=max(t.f[source].min(),2*t.fs/(2*(len(t.f)-1))))&(f<=t.f[source].max())
+    if valid.sum()<30: raise ValueError('Not enough coherent data (>=80%)')
+    residual=mag-target; filters=[]
+    # Greedy cut-only fitting, bounded gains/Q; weighting in log-frequency space.
+    for _ in range(max_filters):
+        score=np.where(valid,residual,-np.inf); i=int(np.argmax(score))
+        if score[i]<1.25: break
+        def fun(p):
+            h=peq_response(f,t.fs,np.exp(p[0]),p[1],np.exp(p[2])); d=20*np.log10(abs(h)); return (residual+d)[valid]
+        bounds=([np.log(lo),-6,np.log(.4)],[np.log(hi),0,np.log(8)])
+        fit=optimize.least_squares(fun,[np.log(f[i]),-min(6,score[i]),np.log(2)],bounds=bounds,max_nfev=70)
+        fc,g,q=float(np.exp(fit.x[0])),float(fit.x[1]),float(np.exp(fit.x[2])); d=20*np.log10(abs(peq_response(f,t.fs,fc,g,q)))
+        if g>-.5 or np.mean((residual+d)[valid]**2)>=np.mean(residual[valid]**2)-.03: break
+        p={'frequency':round(fc,1),'gain':round(g,2),'q':round(q,2),'type':'PEQ'}; filters.append(p)
+        residual+=eq_curve(f,t.fs,[p])[0]
+    return filters
+
+def align_pair(a,b,lo,hi,max_ms=30):
+    if not 20<=lo<hi<=min(a.fs,b.fs)*.45: raise ValueError('Invalid crossover range')
+    f=np.geomspace(lo,hi,180)
+    def restore(t):
+        valid=np.isfinite(t.mag)&np.isfinite(t.phase)&(t.f>0)
+        if valid.sum()<10: raise ValueError('Invalid phase data')
+        if f[0]<2*t.fs/(2*(len(t.f)-1)) or f[0]<t.f[valid].min() or f[-1]>t.f[valid].max(): raise ValueError('Insufficient frequency resolution')
+        h=10**(t.mag[valid]/20)*np.exp(1j*np.deg2rad(t.phase[valid]))
+        # Restore original reference timing before comparing independently compensated captures.
+        h*=np.exp(-2j*np.pi*t.f[valid]*t.delay_samples/t.fs)
+        # Interpolate compensated phase first to avoid phase-wrap interpolation at long delays.
+        phase=np.unwrap(np.deg2rad(t.phase[valid])); ph=np.interp(f,t.f[valid],phase)-2*np.pi*f*t.delay_samples/t.fs
+        return 10**(np.interp(f,t.f[valid],t.mag[valid])/20)*np.exp(1j*ph),np.interp(f,t.f,t.coh)
+    x,cx=restore(a); y,cy=restore(b); valid=(cx>=.8)&(cy>=.8)
+    if valid.sum()<50: raise ValueError('Not enough coherent crossover data')
+    x,y,f=x[valid],y[valid],f[valid]
+    norm=np.maximum((abs(x)+abs(y))**2,1e-20)
+    baseline=float(np.mean(abs(x+y)**2/norm)); best=(baseline,0.,1)
+    # positive relative delay = add to B; negative = add to A.
+    for d in np.linspace(-max_ms,max_ms,int(max_ms*40)+1):
+        for polarity in (1,-1):
+            s=float(np.mean(abs(x+polarity*y*np.exp(-2j*np.pi*f*d/1000))**2/norm))
+            if s>best[0]+1e-9: best=(s,float(d),polarity)
+    return {'delay_a_ms':round(max(0,-best[1]),3),'delay_b_ms':round(max(0,best[1]),3),'invert_b':best[2]<0,'score_before':round(baseline,3),'score_after':round(best[0],3)}

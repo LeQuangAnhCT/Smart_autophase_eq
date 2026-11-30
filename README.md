@@ -1,0 +1,33 @@
+# Smart AutoPhase EQ v0.1.0 — prototype
+Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
+
+## Chạy trên Windows
+1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
+2. Giải nén source, chạy `setup_and_run.bat` (tạo môi trường riêng, cài dependency từ PyPI, chạy test, mở app). Lần sau dùng `run.bat`.
+3. Chọn Demo để kiểm tra bằng tín hiệu giả lập nội bộ, không phát âm thanh ra loa; đợi vài giây rồi Find Delay (~12.5 ms cộng trễ bộ lọc), Capture và Auto EQ.
+4. Đo thật: dùng sound card có ít nhất hai input chung clock, kết nối Reference với tín hiệu nguồn qua loopback điện mức line phù hợp; Mic nối measurement microphone qua preamp phù hợp. Không nối đầu ra công suất loa trực tiếp vào sound card. Dùng pink noise từ nguồn ngoài với mức an toàn, tắt/mute các loa không đo. Chọn host ASIO hoặc WASAPI, REF/MIC, 48 kHz, FFT 32768. Run, Find Delay, đợi coherence ổn định, Capture. Không chạy Smaart cùng lúc nếu ASIO độc quyền.
+5. Auto EQ: chọn trace, dải tần và target dB tương đối với reference, không phải SPL. Cut-only PEQ, giới hạn mỗi filter -6 dB, mô phỏng biên độ/pha, không ghi vào DSP phần cứng. Align: Ctrl chọn hai capture ở cùng vị trí mic, cùng routing/reference/gain, nhập vùng crossover, Align 2 traces; đo lại đáp tuyến tổng để xác nhận.
+6. Save/Open lưu trace NPZ; Export CSV xuất dữ liệu trace. Tên/màu trace có thể lưu (màu gán tự động). AI Analyze nhập API key và model hỗ trợ Chat Completions; xác nhận gửi dữ liệu đã lấy mẫu và tên trace tới OpenAI. Key chỉ trong RAM; phí API riêng. Không cần API để đo hoặc tối ưu cục bộ.
+
+## Driver Manager
+- Refresh liệt kê thiết bị 2 input trở lên, host API và số kênh; ưu tiên ASIO, WASAPI. Inventory dùng PnP, driver provider/version/signature và registry ASIO 64-bit. Driver chưa nhận diện đúng class MEDIA có thể không xuất hiện.
+- Drivers > Scan updates: Windows Update Agent quét driver áp dụng được, lọc class MEDIA và Hardware/Compatible ID của thiết bị đang kết nối. Chọn bản cập nhật để download tự động vào cache WUA. Không cài ngầm, không chấp nhận EULA thay người dùng, không tải từ site bên thứ ba. Dùng Windows Update Optional Updates để xem/cài. Có thể cần quyền admin hoặc policy cho phép WUA. Nếu PowerShell bị policy chặn, dùng Windows Update/Device Manager; không tắt policy.
+- ASIO riêng của hãng có thể không có trên Windows Update. Tải installer ký số từ trang chính hãng đúng model. Không có cơ sở dữ liệu vendor đầy đủ trong v0.1.
+- Không cập nhật driver khi đang đo. Nếu đang chạy tác vụ scan/download, hãy để hoàn thành trước khi bắt đầu phép đo. Sau khi cài driver, đóng/mở app hoặc restart Windows nếu cần.
+
+## Giới hạn và kiểm thử
+- DSP H1 transfer function, exponential spectral averaging, coherence, integer-sample cross-correlation delay ±500 ms; phase đã bù delay. Chưa có fractional delay, delay tracking, octave smoothing, calibration, impulse plot hoặc generator ra thiết bị. RTA là mức FFT bin dBFS, không phải calibrated SPL. Phase/EQ không được xem là căn chỉnh chính xác nếu coherence thấp, clipping, input clock khác nhau hoặc phản xạ mạnh.
+- Giao diện cập nhật khoảng 10 Hz; Python callback có copy/queue giới hạn; không bảo đảm hard real-time. Chưa benchmark phần cứng Windows/driver thật hoặc so sánh Smaart; driver WUA và API chưa kiểm thử trực tiếp.
+- `python -m unittest discover -s tests -v` chạy test delay +/-600 samples, transfer gain/phase/coherence qua ring wrap, PEQ và pair alignment, lưu/mở.
+- CI Windows chạy test và khởi tạo UI offscreen. Không có EXE ký số/installer trong bản này.
+
+## Đưa source lên GitHub
+Tạo commit trong thư mục chứa README (không thêm Smaart archive/API key):
+```bash
+git init -b main
+git add .
+git commit -m "Initial Smart AutoPhase EQ v0.1"
+git remote add origin https://github.com/LeQuangAnhCT/Smart_autophase_eq.git
+git push -u origin main
+```
+Nếu repo đã có commit, clone trước, sao chép source vào repo rồi commit/push; không force push.
