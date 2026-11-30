@@ -116,7 +116,7 @@ class AudioEngine:
                     nonlocal offset, gain
                     if self.stop_event.is_set():
                         outdata.fill(0); return
-                    target = float(np.clip(self.noise_gain,0.,.1))
+                    target = float(np.clip(self.noise_gain,0.,10**(-10/20)))
                     outdata.fill(0)
                     output = outdata[:, selected]
                     if gain or target:
