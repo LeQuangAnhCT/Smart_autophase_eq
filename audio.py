@@ -27,14 +27,28 @@ class AudioEngine:
         self._state_lock = threading.RLock()
         self._state = 'new'
         self.noise_gain = 0.
-        self.generator_available=False; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
-        self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=32); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
+        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.callback_fault=None; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
+        self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=128); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
         if self.stop_event.is_set(): return
-        self.last_audio_block = time.monotonic()
-        if status: self.dropped+=1
-        try: self.blocks.put_nowait(data)
-        except queue.Full: self.dropped+=1
+        self.last_audio_block=time.monotonic()
+        # A duplex output underrun is not an input discontinuity. The actual
+        # electrical REF input already records the emitted stimulus.
+        input_gap=bool(getattr(status,'input_overflow',False) or getattr(status,'input_underflow',False))
+        output_gap=bool(getattr(status,'output_overflow',False) or getattr(status,'output_underflow',False))
+        if output_gap and not getattr(status,'priming_output',False): self.output_gaps+=1
+        if input_gap:
+            self.input_gaps+=1; self.dropped+=1; self.input_epoch+=1
+            return  # PortAudio may have inserted missing/zero samples in this block.
+        try: self.blocks.put_nowait((self.input_epoch,data))
+        except queue.Full:
+            self.queue_gaps+=1; self.dropped+=1; self.input_epoch+=1
+
+    def _callback_failed(self,exc):
+        self.callback_fault=f'{type(exc).__name__}: {exc}'
+        self.noise_gain=0.
+        self.stop_event.set()
+
     def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False,output_device=None):
         with self._state_lock:
             if self._state != 'new': raise RuntimeError('Audio engine is single-use')
@@ -52,10 +66,18 @@ class AudioEngine:
             if 'ASIO' in host.upper(): extra=sd.AsioSettings(channel_selectors=[ref,mic]); channels=2
             if ref==mic or min(ref,mic)<0 or max(ref,mic)>=dev['max_input_channels']: raise ValueError('Choose valid, different reference and microphone channels')
             sd.check_input_settings(device=device,channels=channels,samplerate=self.fs,dtype='float32',extra_settings=extra)
+            asio='ASIO' in host.upper()
             def callback(indata,frames,time_info,status):
                 if self.stop_event.is_set(): return
-                data=indata.copy() if 'ASIO' in host.upper() else np.ascontiguousarray(indata[:,[ref,mic]])
-                self._put(data,bool(status))
+                try:
+                    if asio or (channels==2 and ref==0 and mic==1): data=indata.copy()
+                    else:
+                        data=np.empty((frames,2),dtype=np.float32)
+                        data[:,0]=indata[:,ref]; data[:,1]=indata[:,mic]
+                    self._put(data,status)
+                except Exception as exc:
+                    self._callback_failed(exc)
+                    raise sd.CallbackAbort
             settings = dict(device=device, samplerate=self.fs, dtype='float32',
                             blocksize=0, latency='high')
             if noise_output is None:
@@ -89,11 +111,11 @@ class AudioEngine:
                     extra=sd.WasapiSettings(exclusive=False)
                 sd.check_output_settings(device=output_device,channels=output_count,samplerate=self.fs,dtype='float32',extra_settings=output_settings)
 
-                def duplex(indata, outdata, frames, time_info, status):
+                def render(indata, outdata, frames, time_info, status):
                     nonlocal offset, gain
                     if self.stop_event.is_set():
                         outdata.fill(0); return
-                    target = self.noise_gain
+                    target = float(np.clip(self.noise_gain,0.,.1))
                     outdata.fill(0)
                     output = outdata[:, selected]
                     if gain or target:
@@ -104,14 +126,22 @@ class AudioEngine:
                             offset = (offset + count) % len(waveform)
                             written += count
                         if gain != target:
-                            output *= np.linspace(gain, target, frames, dtype=np.float32)
+                            end=gain+float(np.clip(target-gain,-.1*frames/(.03*self.fs),.1*frames/(.03*self.fs)))
+                            output *= np.linspace(gain,end,frames,dtype=np.float32)
                         else:
-                            output *= gain
+                            end=target; output *= gain
                     else:
-                        output.fill(0)
+                        output.fill(0); end=0.
                     if paired is not None: outdata[:,paired]=output
-                    gain = target
+                    gain=end
                     callback(indata, frames, time_info, status)
+
+                def duplex(indata,outdata,frames,time_info,status):
+                    try: render(indata,outdata,frames,time_info,status)
+                    except sd.CallbackAbort:
+                        outdata.fill(0); raise
+                    except Exception as exc:
+                        outdata.fill(0); self._callback_failed(exc); raise sd.CallbackAbort
 
                 self.generator_available=True
                 settings['device']=(device,output_device)
@@ -140,7 +170,7 @@ class AudioEngine:
                         elif cmd=='delay': self.dsp.set_delay(arg); self.latest=None; self.frames=0; self.results.put(('delay',(arg,None)))
                         elif cmd=='reset': self.dsp.reset_average(); self.latest=None; self.frames=0
                         elif cmd=='average':
-                            self.dsp.average_depth=max(1,min(32,int(arg))); self.dsp.reset_average(); self.latest=None; self.frames=0; self.results.put(('average',None))
+                            self.dsp.average_depth=max(4,min(32,int(arg))); self.dsp.reset_average(); self.latest=None; self.frames=0; self.results.put(('average',None))
                         elif cmd=='track' and self.track_enabled and not self.clipping:
                             try:
                                 lag,q=self.dsp.find_delay()
@@ -156,7 +186,7 @@ class AudioEngine:
                                 self._track_candidate=None; self.results.put(('track_status',str(ex)))
                     except Exception as e: self.results.put(('error',str(e)))
             except queue.Empty: pass
-            try: data=self.blocks.get(timeout=.05)
+            try: epoch,data=self.blocks.get(timeout=.05)
             except queue.Empty:
                 if self.stream is not None and time.monotonic() - self.last_audio_block > 5:
                     self.latest = None
@@ -165,13 +195,12 @@ class AudioEngine:
                                          'Check the interface, refresh devices, then press Run again.')
                     self.stop_event.set()
                 continue
-            if seen!=self.dropped:
-                seen=self.dropped; self.dsp.clear(); self.latest=None; self.frames=0
-                # Discard queued pre-gap data rather than joining discontinuous blocks.
-                while True:
-                    try: self.blocks.get_nowait()
-                    except queue.Empty: break
-                continue
+            if epoch!=seen:
+                seen=epoch; self.dsp.clear(); self.latest=None; self.frames=0
+                self._track_candidate=None
+            if epoch!=self.input_epoch:
+                # Discard only obsolete blocks, preserve the next continuous segment.
+                self.latest=None; self.frames=0; continue
             self.levels=tuple(20*np.log10(np.maximum(np.sqrt(np.mean(data**2,axis=0)),1e-9)))
             peak=np.max(np.abs(data),axis=0)
             self.peaks=tuple(20*np.log10(np.maximum(peak,1e-9)))
@@ -180,8 +209,10 @@ class AudioEngine:
                 self.latest=None; self.frames=0; self.dsp.clear(); continue
             try:
                 t=self.dsp.push(data)
-                if t is not None: self.latest=t; self.frames=self.dsp.frames
-            except Exception as e: self.results.put(('error',str(e))); self.stop_event.set()
+                if t is not None:
+                    self.latest=t if epoch==self.input_epoch else None
+                    self.frames=self.dsp.frames if epoch==self.input_epoch else 0
+            except Exception as e: self.stream_error=f'DSP processing error: {e}'; self.results.put(('error',str(e))); self.stop_event.set()
     def stop(self):
         with self._state_lock:
             if self._state=='closed': return

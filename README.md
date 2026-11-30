@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.5.3 — preview
+# Smart AutoPhase EQ v0.6.0 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.5.3-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.6.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -47,7 +47,7 @@ Nếu repo đã có commit, clone trước, sao chép source vào repo rồi com
 - Load synthetic case: 13 tình huống tạo từ mô hình lọc, delay, polarity, phản xạ và coherence giả lập; dữ liệu có nhãn SYNTH, không phải đo thực địa. Có thể Save NPZ và Export CSV. Không trộn synthetic với đo thật.
 - AI tab gửi dữ liệu đo đã lấy mẫu, vai trò, môi trường và báo cáo DSP khi có API key và xác nhận. Không tự gọi API. API không phải công cụ tính delay chính; các ngưỡng là heuristic cần hiệu chỉnh bằng đo thực.
 
-## Stability v0.5.3
+## Stability v0.6.0
 - Nếu Windows từng tự restart khi Run/Stop, ngừng thử ASIO trên máy thật cho tới khi kiểm tra driver chính hãng, Event Viewer / Reliability Monitor và minidump. WASAPI được ưu tiên mặc định; Demo không mở hardware stream. ASIO cần xác nhận một lần mỗi phiên. Không đảm bảo ngăn được lỗi kernel/driver.
 - Audio engine single-use, shutdown idempotent, khóa Run/Stop/Refresh trong chuyển trạng thái, cooldown 3 giây, chặn mở lại sau lỗi shutdown, không gọi private PortAudio terminate/initialize. Refresh chỉ liệt kê thiết bị hiện có; khởi động lại app nếu hotplug không nhận.
 - Log xoay vòng audio.log và fault.log trong thư mục AppLocalDataLocation. Không ghi API key. Single instance hạn chế xung đột thiết bị. Kiểm thử CI dùng Demo và mock, không stress test ASIO thật.
@@ -55,12 +55,17 @@ Nếu repo đã có commit, clone trước, sao chép source vào repo rồi com
 
 - Bộ cài mặc định mở Safe audio (`--safe-audio`, bỏ ASIO); shortcut Start Menu **Smart AutoPhase EQ (ASIO)** mở chế độ ASIO riêng. Nếu từng reset máy, không dùng shortcut ASIO trước khi xác định nguyên nhân. Smoke test EXE không bật ASIO.
 
-## Control strip v0.5.3
+## Control strip v0.6.0
 - Right strip: Real Time / Impulse, actual input sample peak and peak hold, TF engine REF/MIC RMS mini meters, Run/Stop/Hold, averaging depth, Find/Set and ±0.1 ms measurement delay, Pink Noise. SPL remains disabled (no acoustic calibration).
 - Settings gear opens persistent dialog for hardware, EQ/Phase, System, AI and Report. + TF Engine configures the single available engine; simultaneous engines are not implemented. Hold freezes display, mutes internal generator and blocks capture. Track is optional and only applies stable high-correlation changes within 5 ms; use Find for larger changes. Safe Audio and cooldown retained.
 
-## Generator v0.5.3
+## Generator v0.6.0
 WASAPI shared-mode and ASIO output: choose an input under Config and a compatible playback endpoint in Signal Generator, select channel, enable generator before Run. WASAPI defaults to armed but always starts muted; ASIO defaults to unarmed. On/Off changes gain only, does not reopen devices. If duplex is unsupported or sample rates differ, disable generator for input-only measurement; use an external generator. Physical line loopback and compatible common-clock inputs are required for valid TF; selecting an output does not create a digital reference. Input FFT windows below -75 dBFS RMS on either channel are suppressed; this is a conservative fixed heuristic, not SPL calibration. Red coherence display is smoothed only for readability. Hardware WASAPI/ASIO must still be validated on the actual interface.
 
-## Auto device detection v0.5.3
+## Auto device detection v0.6.0
 Automatically ranks installed two-channel USB/pro audio interfaces, prefers WASAPI in Safe Audio, pairs same-interface playback endpoints by name/host, and leaves unmatched output unselected instead of guessing laptop speakers. Manual selection is retained while present. Polls the existing PortAudio endpoint list every 5 seconds while idle and handles Windows device-change notification; PortAudio can cache endpoints, so hotplug may require restarting the app. Does not install drivers or start streams automatically. Windows must expose the device first. Ambiguous same-brand devices may require manual output selection.
+
+## Measurement reliability v0.6.0
+- Distinguish input discontinuities, output underruns and worker queue gaps. A real input gap invalidates spectral averages, but does not discard subsequent continuous blocks. Output underrun counts are diagnostic rather than automatically clearing the captured REF/MIC. No automatic driver reopen.
+- Fixed sample-hop FFT (50% overlap), minimum averaging depth 4; actual H1 cross-spectrum, phase smoothing default Off and magnitude 1/12 octave. A quiet input invalidates TF but RTA remains visible. Capture snapshots current coherent trace before dialog.
+- Test known filter response, delay, polarity, sample rates, variable callback sizes and uncorrelated channels. These are synthetic/driver mock tests, not calibration against Smaart or physical interface. Use the same hardware, physical REF loopback, native sample rate, input routing, measurement delay and smoothing to compare. Do not use automatic EQ until physical verification passes.

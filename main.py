@@ -13,7 +13,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.5.3')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.0')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
@@ -68,7 +68,7 @@ class Window(Q.QMainWindow):
         self.plot_coherence.setValue(60)
         acquisition.addWidget(self.plot_coherence)
         self.show_low_coherence = Q.QCheckBox('Faint low coherence')
-        self.show_low_coherence.setChecked(True)
+        self.show_low_coherence.setChecked(False)
         self.show_low_coherence.setToolTip('Show low-confidence magnitude as a dim line. EQ analysis still uses its own coherence rules.')
         acquisition.addWidget(self.show_low_coherence)
         acquisition.addStretch()
@@ -90,7 +90,7 @@ class Window(Q.QMainWindow):
                 for label, bands in [('Off', 0), ('1/24 octave', 24), ('1/12 octave', 12),
                                      ('1/6 octave', 6), ('1/3 octave', 3), ('1/2 octave', 2)]:
                     smoothing.addItem(label, bands)
-                smoothing.setCurrentIndex({'phase': 3, 'mag': 4, 'coh': 2}[k])
+                smoothing.setCurrentIndex({'phase': 0, 'mag': 2, 'coh': 2}[k])
                 header.addWidget(Q.QLabel('Smoothing'))
                 header.addWidget(smoothing)
                 self.smoothing[k] = smoothing
@@ -144,7 +144,7 @@ class Window(Q.QMainWindow):
         t=Q.QVBoxLayout(tf); t.setContentsMargins(6,5,6,6); t.setSpacing(4)
         t.addWidget(self.strip_title('Transfer Function'))
         avg=Q.QHBoxLayout(); avg.addWidget(Q.QLabel('Averaging Depth:'),1)
-        self.average=Q.QComboBox(); self.average.addItems(['1','2','4','6','8','12','16','32']); self.average.setCurrentText('6'); avg.addWidget(self.average); t.addLayout(avg)
+        self.average=Q.QComboBox(); self.average.addItems(['4','6','8','12','16','32']); self.average.setCurrentText('6'); avg.addWidget(self.average); t.addLayout(avg)
         self.average.setToolTip('Exponential spectral average depth; changes reset averaging')
         self.average.currentTextChanged.connect(self.set_average_depth)
         transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
@@ -558,7 +558,8 @@ class Window(Q.QMainWindow):
     def stop(self):
         if self.audio_state!='running' or self.engine is None: return
         self.audio_state='stopping'; self.sync_audio_buttons()
-        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error and not self.held
+        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error and not eng.callback_fault and not eng.stop_event.is_set() and not self.held and eng.latest is not None
+        if valid: self.live=eng.latest; self.last=eng.latest
         self.held=False; self.hold_btn.setChecked(False); self.hold_btn.setText('Ⅱ'); self.track_btn.setChecked(False); eng.track_enabled=False
         self.elapsed=time.monotonic()-self.started_at if self.started_at is not None else 0.; self.started_at=None
         self.noise_play.setChecked(False); self.noise_play.setEnabled(False)
@@ -606,10 +607,9 @@ class Window(Q.QMainWindow):
                         lag,quality=value; self.delay.setValue(lag*1000/e.fs); self.live=None; self.last=None; self.clear_eq(); self.report.setPlainText(f'Delay: {self.delay.value():.3f} ms'+(f' | correlation {quality:.3f}' if quality is not None else ''))
             except queue.Empty: pass
             if e.stop_event.is_set():
-                self.stop()
-                if e.stream_error:
-                    self.status.setText('Audio stream interrupted')
-                    self.report.setPlainText(e.stream_error)
+                reason=e.callback_fault or e.stream_error or 'Audio worker stopped'
+                logging.error('Audio interrupted: %s | input gaps=%s output gaps=%s queue gaps=%s',reason,e.input_gaps,e.output_gaps,e.queue_gaps)
+                self.stop(); self.status.setText('Audio interrupted — see report'); self.report.setPlainText(reason)
                 return
             if self.track_btn.isChecked() and not self.held and not e.clipping and now-self.track_at>=2.5:
                 self.track_at=now
@@ -617,8 +617,12 @@ class Window(Q.QMainWindow):
                 except queue.Full: pass
             if now-self.last_meter_at>=.15:
                 self.last_meter_at=now
-                self.status.setText(f"{'HOLD' if self.held else 'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
+                self.status.setText(f"{'HOLD' if self.held else 'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | FFT {e.frames} | IN gaps {e.input_gaps} | OUT gaps {e.output_gaps} | Queue {e.queue_gaps}"+(' | CLIP!' if e.clipping else ''))
                 self.update_meters(e.levels,e.peaks)
+                if e.frames<4 and not self.held:
+                    self.impulse_note.setText('Waiting for continuous REF/MIC signal and averaging')
+                if e.output_gaps or e.input_gaps or e.queue_gaps:
+                    self.status.setToolTip('IN gaps reset measurement; OUT gaps indicate generator underruns. Use native sample rate and check driver / USB connection.')
             if not self.held and e.latest is not self.last and now-self.last_plot_at>=.10:
                 self.last_plot_at=now; self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
         try:
@@ -645,6 +649,8 @@ class Window(Q.QMainWindow):
             valid = weight >= max(1e-6, threshold if gated else 0.)
             if phase:
                 valid &= np.abs(averaged) >= .2
+            if gated:
+                valid &= np.interp(grid,log_f,coherence)>=threshold
             if faint_curve is not None:
                 faint_curve.setData(np.exp2(grid), np.where(weight >= 1e-6, averaged, np.nan))
             values = np.where(valid, np.angle(averaged, deg=True) if phase else averaged, np.nan)
@@ -727,11 +733,14 @@ class Window(Q.QMainWindow):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
         if self.held: return self.err('Resume live measurement before capture')
-        if self.live is None or (self.engine and (self.engine.frames<4 or self.engine.clipping)): return self.err('Wait for valid, unclipped measurement (4+ FFT frames)')
+        t=self.engine.latest if self.engine else self.live
+        if t is None or (self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.stop_event.is_set())) or np.count_nonzero((t.f>=20)&(t.f<=20000)&(t.coh>=.6))<16: return self.err('Wait for valid coherent REF/MIC measurement (4+ FFT frames)')
+        # Freeze the checked trace before opening the naming dialog.
+        snapshot=t.clone(t.name,t.color)
         if len(self.traces)>=200:return self.err('200 trace limit')
         name,ok=Q.QInputDialog.getText(self,'Capture','Name',text=f"{'DEMO ' if getattr(self,'demo',False) else ''}{self.role.currentText()} {len(self.traces)+1}")
         if ok and name.strip():
-            t=self.live.clone(name.strip(),COLORS[len(self.traces)%len(COLORS)]); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False))
+            t=snapshot.clone(name.strip(),COLORS[len(self.traces)%len(COLORS)]); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False))
             self.add_trace(t); self.list.clearSelection(); self.list.setCurrentRow(len(self.traces)-1)
             if self.auto_review.isChecked(): self.system_analysis()
     def rename(self):
@@ -794,7 +803,9 @@ class Window(Q.QMainWindow):
         rows=sorted(self.list.row(x) for x in self.list.selectedItems())
         if rows: return [self.traces[i] for i in rows]
         if self.live is not None:
-            t=self.live.clone('Live',self.live.color); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False)); return [t]
+            if self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.latest is None or self.engine.stop_event.is_set() or self.held): raise ValueError('Wait for stable live measurement or select a captured trace')
+            source=self.engine.latest if self.engine else self.live
+            t=source.clone('Live',source.color); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False)); return [t]
         return [self.chosen()]
 
     def show_analysis(self,ts,result):

@@ -28,7 +28,8 @@ class Analyzer:
         self.delay=0
         self.window=np.hanning(n)
         self.f=np.fft.rfftfreq(n,1/fs)
-        self.average_depth=0  # legacy alpha until configured by the control strip
+        self.average_depth=6
+        self.hop=max(1,n//2)
         self.reset_average()
     def reset_average(self):
         self.sxx=self.syy=self.sxy=None; self.frames=0
@@ -40,8 +41,20 @@ class Analyzer:
     def history(self, n):
         n=min(n,self.count); end=self.pos+self.capacity
         return self.buf[end-n:end]
-    def push(self, data):
-        data=np.asarray(data,dtype=np.float32); n=len(data)
+    def push(self,data):
+        data=np.asarray(data,dtype=np.float32)
+        if data.ndim!=2 or data.shape[1]!=2: raise ValueError('Expected two synchronized input channels')
+        latest=None; offset=0
+        # Consume fixed sample hops independent of driver callback block sizes.
+        while offset<len(data):
+            needed=max(self.n+abs(self.delay)-self.count,self.hop-self.pending,1)
+            take=min(needed,len(data)-offset)
+            t=self._push_chunk(data[offset:offset+take]); offset+=take
+            if t is not None: latest=t
+        return latest
+
+    def _push_chunk(self,data):
+        n=len(data)
         if n>self.capacity: data=data[-self.capacity:]; n=len(data)
         first=min(n,self.capacity-self.pos)
         for base in (0,self.capacity):
@@ -49,32 +62,36 @@ class Analyzer:
             self.buf[base:base+n-first]=data[first:]
         self.pos=(self.pos+n)%self.capacity; self.count=min(self.count+n,self.capacity); self.pending+=n
         need=self.n+abs(self.delay)
-        if self.count<need or self.pending<self.n//4: return None
+        if self.count<need or self.pending<self.hop: return None
         self.pending=0
         a=self.history(need)
         if self.delay>=0: x,y=a[:self.n,0],a[self.delay:self.delay+self.n,1]
         else: x,y=a[-self.delay:-self.delay+self.n,0],a[:self.n,1]
         X=np.fft.rfft(x*self.window); Y=np.fft.rfft(y*self.window)
         xx=np.abs(X)**2; yy=np.abs(Y)**2; xy=Y*np.conj(X)
-        alpha=1./self.average_depth if self.average_depth else .18
+        quiet=min(np.sqrt(np.mean(x*x)),np.sqrt(np.mean(y*y)))<10**(-75/20)
+        if quiet:
+            amp=np.sqrt(yy)*2/self.window.sum(); amp[0]/=2; amp[-1]/=2
+            rta=20*np.log10(np.maximum(amp,1e-9))
+            self.reset_average()
+            return Trace(self.f.copy(),np.full_like(self.f,np.nan),np.full_like(self.f,np.nan),np.zeros_like(self.f),rta,self.fs,self.delay)
+        depth=max(4,int(self.average_depth))
+        alpha=1./min(self.frames+1,depth)
         if self.sxx is None: self.sxx,self.syy,self.sxy=xx,yy,xy
         else:
             self.sxx=(1-alpha)*self.sxx+alpha*xx; self.syy=(1-alpha)*self.syy+alpha*yy; self.sxy=(1-alpha)*self.sxy+alpha*xy
         self.frames+=1
-        floor=max(float(np.max(self.sxx))*1e-10,1e-20)
-        valid=self.sxx>floor
+        floor=max(float(np.max(self.sxx))*1e-8,1e-20)
+        mic_floor=max(float(np.max(self.syy))*1e-9,1e-20)
+        valid=(self.sxx>floor)&(self.syy>mic_floor)
         H=np.divide(self.sxy,self.sxx,out=np.zeros_like(self.sxy),where=valid)
         coh=np.clip(np.abs(self.sxy)**2/np.maximum(self.sxx*self.syy,1e-30),0,1)
         coh[~valid]=0
-        # Conservative measurement floor; prevent false coherence on silence/crosstalk.
-        quiet=min(np.sqrt(np.mean(x*x)),np.sqrt(np.mean(y*y)))<10**(-75/20)
-        if self.frames<4 or quiet: coh[:]=0
+        if self.frames<4: coh[:]=0
         mag=20*np.log10(np.maximum(np.abs(H),1e-9)); mag[~valid]=np.nan
         phase=np.angle(H,deg=True); phase[~valid]=np.nan
-        if quiet: mag[:]=np.nan; phase[:]=np.nan
         amp=np.sqrt(self.syy)*2/self.window.sum(); amp[0]/=2; amp[-1]/=2
         rta=20*np.log10(np.maximum(amp,1e-9))
-        if quiet: self.reset_average()
         return Trace(self.f.copy(),mag,phase,coh,rta,self.fs,self.delay)
     def find_delay(self):
         a=self.history(min(self.count,2*self.fs)).copy()
