@@ -8,14 +8,14 @@ from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
 import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
-from display_processing import DisplayAverage
+from display_processing import DisplayAverage, split_confidence, break_phase_wrap
 from spectrum_processing import spectrum_values, spectrum_history_row
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.3')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.4')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -70,10 +70,12 @@ class Window(Q.QMainWindow):
         self.plot_coherence.setSuffix(' %')
         self.plot_coherence.setValue(60)
         acquisition.addWidget(self.plot_coherence)
-        self.show_low_coherence = Q.QCheckBox('Faint low coherence')
-        self.show_low_coherence.setChecked(False)
-        self.show_low_coherence.setToolTip('Show low-confidence magnitude as a dim line. EQ analysis still uses its own coherence rules.')
-        acquisition.addWidget(self.show_low_coherence)
+        acquisition.addWidget(Q.QLabel('Clarity'))
+        self.clarity=Q.QSlider(C.Qt.Orientation.Horizontal); self.clarity.setRange(0,100); self.clarity.setValue(75); self.clarity.setMinimumWidth(85); self.clarity.setMaximumWidth(140)
+        self.clarity.setToolTip('0 = trusted bins only; 100 = reveal all finite nonzero-coherence bins as dim traces. Display only; does not change DSP, EQ or captured data.')
+        acquisition.addWidget(self.clarity)
+        self.clarity_label=Q.QLabel('75%'); self.clarity_label.setMinimumWidth(32); acquisition.addWidget(self.clarity_label)
+        self.clarity.valueChanged.connect(lambda v:self.clarity_label.setText(f'{v}%'))
         self.stable_display=Q.QCheckBox('Stable display'); self.stable_display.setChecked(True); self.stable_display.setToolTip('350 ms visual smoothing only; captures and export remain raw'); acquisition.addWidget(self.stable_display)
         acquisition.addStretch()
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
@@ -290,7 +292,7 @@ class Window(Q.QMainWindow):
         for smoothing in self.smoothing.values():
             smoothing.currentIndexChanged.connect(self.redraw)
         self.plot_coherence.valueChanged.connect(self.redraw)
-        self.show_low_coherence.toggled.connect(self.redraw)
+        self.clarity.valueChanged.connect(self.redraw)
         self.stable_display.toggled.connect(self.redraw)
         self.rta_bands.currentIndexChanged.connect(self.redraw)
         self.timer = C.QTimer(self)
@@ -444,7 +446,10 @@ class Window(Q.QMainWindow):
         if mag is None:
             faint_mag = plot_value('mag', 'dB', 2, dim=True)
             mag = f'{faint_mag} (low coherence)' if faint_mag else '— dB'
-        phase = plot_value('phase', '°', 1) or '— °'
+        phase = plot_value('phase', '°', 1)
+        if phase is None:
+            faint_phase=plot_value('phase','°',1,dim=True)
+            phase=f'{faint_phase} (low coherence)' if faint_phase else '— °'
         rms=plot_value('rta','dBFS RMS',1) or '— dBFS RMS'
         self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {rms}' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
@@ -733,35 +738,35 @@ class Window(Q.QMainWindow):
         phase = kind == 'phase'
         gated = kind in ('phase', 'mag')
         threshold = self.plot_coherence.value() / 100
-        if bands and len(frequencies) > 1:
-            log_f = np.log2(frequencies)
-            grid = np.linspace(log_f[0], log_f[-1], 1536)
-            size = max(1, 2 * round(.5 / (bands * (grid[1] - grid[0]))) + 1)
-            finite = np.isfinite(values)
-            weights = np.where(finite, coherence if gated else 1., 0.)
-            weight = uniform_filter1d(np.interp(grid, log_f, weights), size=size)
-            source = np.exp(1j * np.deg2rad(values)) if phase else values
-            sampled = np.interp(grid, log_f, np.where(finite, source, 0) * weights)
-            averaged = uniform_filter1d(sampled, size=size) / np.maximum(weight, 1e-9)
-            valid = weight >= max(1e-6, threshold if gated else 0.)
-            if phase:
-                valid &= np.abs(averaged) >= .2
-            if gated:
-                valid &= np.interp(grid,log_f,coherence)>=threshold
-            if faint_curve is not None:
-                faint_curve.setData(np.exp2(grid), np.where(weight >= 1e-6, averaged, np.nan))
-            values = np.where(valid, np.angle(averaged, deg=True) if phase else averaged, np.nan)
-            frequencies = np.exp2(grid)
-        elif gated:
-            if faint_curve is not None:
-                faint_curve.setData(frequencies, values)
-            values = np.where(coherence >= threshold, values, np.nan)
+        confidence=np.clip(np.nan_to_num(coherence,nan=0.),0,1)
+        if bands and len(frequencies)>1:
+            log_f=np.log2(frequencies)
+            grid=np.linspace(log_f[0],log_f[-1],3072)
+            size=max(1,2*round(.5/(bands*(grid[1]-grid[0])))+1)
+            finite=np.isfinite(values)
+            weights=np.where(finite,confidence if gated else 1.,0.)
+            weight=uniform_filter1d(np.interp(grid,log_f,weights),size=size)
+            source=np.exp(1j*np.deg2rad(values)) if phase else values
+            sampled=np.interp(grid,log_f,np.where(finite,source,0)*weights)
+            averaged=uniform_filter1d(sampled,size=size)/np.maximum(weight,1e-9)
+            # Never reconstruct an absent FFT region merely from neighboring samples.
+            valid=(weight>1e-9)&(np.interp(grid,log_f,finite.astype(float))>=.999)
+            if phase: valid &= np.abs(averaged)>=.2
+            confidence=np.minimum(np.interp(grid,log_f,confidence),weight) if gated else np.ones(len(grid))
+            values=np.where(valid,np.angle(averaged,deg=True) if phase else averaged,np.nan)
+            frequencies=np.exp2(grid)
+        if gated:
+            strong,dim=split_confidence(values,confidence,threshold,self.clarity.value() if faint_curve is not None else 0)
+        else: strong,dim=values,None
         if live_key is not None and self.stable_display.isChecked():
-            values=self.display_average.apply(live_key,frequencies,values,time.monotonic(),phase)
+            now=time.monotonic()
+            strong=self.display_average.apply(live_key,frequencies,strong,now,phase)
+            if dim is not None and faint_curve is not None: dim=self.display_average.apply((live_key,'dim'),frequencies,dim,now,phase)
         if phase:
-            values = values.copy()
-            values[1:][np.abs(np.diff(values)) > 180] = np.nan
-        curve.setData(frequencies, values)
+            strong=break_phase_wrap(strong)
+            if dim is not None: dim=break_phase_wrap(dim)
+        if faint_curve is not None: faint_curve.setData(frequencies,dim if dim is not None else np.full_like(strong,np.nan))
+        curve.setData(frequencies,strong)
 
     def redraw(self,*_,live_only=False):
         if not live_only or self.live is None: self.display_average.clear(); self.display_context=None
@@ -787,11 +792,11 @@ class Window(Q.QMainWindow):
                 elif not live_only:
                     self.curves[key].setPen(pg.mkPen(t.color, width=1.5 if id == 'live' else 1))
                 faint_curve = None
-                if k == 'mag' and self.show_low_coherence.isChecked():
+                if k in ('mag','phase') and self.clarity.value()>0:
                     faint_key = (id, k, 'dim')
                     desired.add(faint_key)
                     color = pg.mkColor(t.color)
-                    color.setAlpha(100)
+                    color.setAlpha(115)
                     if faint_key not in self.curves:
                         self.curves[faint_key] = g.plot(pen=pg.mkPen(color, width=1), connect='finite')
                         self.curves[faint_key].setZValue(-1)

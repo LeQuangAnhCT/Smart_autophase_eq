@@ -77,3 +77,27 @@ class WindowStabilityTests(unittest.TestCase):
             self.assertIsNone(w.spectro_last_slot)
             w.spectro.hide()
         finally:w.close()
+
+
+    def test_clarity_slider(self):
+        import numpy as np
+        from dsp import Trace
+        with patch.object(Window,'refresh'):
+            w=Window()
+        try:
+            f=np.array([50.,100.,200.,400.,800.])
+            y=np.array([1.,2.,3.,4.,5.]); c=np.array([.9,.3,.3,.9,0.])
+            t=Trace(f,y.copy(),y.copy(),c,np.zeros(5),48000,0)
+            w.add_trace(t)
+            for k in ('phase','mag'): w.smoothing[k].setCurrentIndex(0)
+            w.clarity.setValue(0)
+            self.assertNotIn(('t0','phase','dim'),w.curves)
+            w.clarity.setValue(100)
+            self.assertEqual(w.clarity_label.text(),'100%')
+            for k in ('phase','mag'):
+                _,dim=w.curves[('t0',k,'dim')].getOriginalDataset()
+                self.assertEqual(dim[1],2.)
+                self.assertTrue(np.isnan(dim[-1]))
+            np.testing.assert_array_equal(t.phase,y)
+            self.assertEqual(w.plot_coherence.value(),60)
+        finally:w.close()

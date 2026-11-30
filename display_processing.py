@@ -29,3 +29,24 @@ class DisplayAverage:
                 else: out[both]=py[both]+a*(y[both]-py[both])
         self.history[key]=(f.copy(),out.copy(),now)
         return out
+
+
+def split_confidence(values,confidence,threshold,clarity):
+    """Trusted line unchanged by clarity. Only the dim visibility floor moves."""
+    y=np.asarray(values,dtype=float)
+    c=np.asarray(confidence,dtype=float)
+    trust=float(np.clip(threshold,0,1))
+    detail=float(np.clip(clarity,0,100))/100
+    floor=trust*(1-detail)
+    valid=np.isfinite(y)&np.isfinite(c)&(c>0)
+    strong=valid&(c>=trust)
+    weak=valid&~strong&(c>=floor)&(detail>0)
+    # Add the adjacent trusted endpoint to a weak segment for continuity.
+    adjacent=np.r_[False,weak[:-1]]|np.r_[weak[1:],False] if len(weak) else weak
+    dim=weak|(strong&adjacent)
+    return np.where(strong,y,np.nan),np.where(dim,y,np.nan)
+
+def break_phase_wrap(values):
+    y=np.asarray(values,dtype=float).copy()
+    y[1:][np.abs(np.diff(y))>180]=np.nan
+    return y

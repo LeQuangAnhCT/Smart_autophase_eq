@@ -18,3 +18,24 @@ class DisplayTests(unittest.TestCase):
         z=np.array([-179.,np.nan]); v=a.apply('phase',f,z,1.2,True)
         self.assertGreater(abs(v[0]),175); self.assertTrue(np.isnan(v[1]))
         self.assertEqual(z[0],-179)
+
+
+    def test_clarity_only_changes_dim_line(self):
+        from display_processing import split_confidence
+        y=np.array([1.,2.,3.,4.,np.nan,6.])
+        c=np.array([.9,.4,.1,0.,.8,.7])
+        a,b=split_confidence(y,c,.6,0)
+        u,v=split_confidence(y,c,.6,100)
+        np.testing.assert_array_equal(a,u)
+        self.assertTrue(np.isnan(b).all())
+        self.assertEqual(v[1],2.)
+        self.assertEqual(v[2],3.)
+        self.assertTrue(np.isnan(v[3:5]).all())
+        self.assertEqual(y[1],2.)
+    def test_phase_wrap(self):
+        from display_processing import break_phase_wrap
+        y=np.array([170.,-170.,-160.,np.nan,45.])
+        z=break_phase_wrap(y)
+        self.assertTrue(np.isnan(z[1]))
+        self.assertEqual(z[2],-160)
+        self.assertEqual(y[1],-170)
