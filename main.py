@@ -6,14 +6,14 @@ from PySide6 import QtWidgets as Q, QtCore as C
 import pyqtgraph as pg
 from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
-import storage, drivers, ai, advisor
+import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.5.2')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.5.3')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
@@ -195,7 +195,7 @@ class Window(Q.QMainWindow):
         self.output_device=Q.QComboBox(); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
         self.noise_arm=Q.QCheckBox('Enable generator on Run'); self.noise_arm.setChecked(True); gn.addWidget(self.noise_arm)
         self.generator_note=Q.QLabel('Choose output before Run'); self.generator_note.setObjectName('muted'); self.generator_note.setWordWrap(True); gn.addWidget(self.generator_note)
-        self.output_rows=[]; self.output_host=None; self.noise_armed_by_host={}
+        self.output_rows=[]; self.input_rows=[]; self.output_host=None; self.noise_armed_by_host={}; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
 
         self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(570,560)
         dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; dl.addWidget(tabs)
@@ -203,7 +203,11 @@ class Window(Q.QMainWindow):
         m=Q.QVBoxLayout(measure); m.setContentsMargins(10,10,10,10); m.setSpacing(7)
         m.addWidget(self.heading('INPUT DEVICE'))
         self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
-        self.refresh_btn=self.button(m,'Refresh devices',self.refresh)
+        self.auto_device=Q.QCheckBox('Automatically select sound card'); self.auto_device.setChecked(True); m.addWidget(self.auto_device)
+        self.detect_note=Q.QLabel('Detecting installed audio endpoints…'); self.detect_note.setWordWrap(True); m.addWidget(self.detect_note)
+        self.refresh_btn=self.button(m,'Refresh / Auto detect',lambda:self.refresh(force=True))
+        self.device.activated.connect(self.input_selected); self.output_device.activated.connect(self.output_selected)
+        self.auto_device.toggled.connect(self.auto_device_changed)
         if '--safe-audio' in sys.argv:
             safe=Q.QLabel('Safe audio mode · ASIO disabled'); safe.setWordWrap(True); m.addWidget(safe)
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
@@ -267,7 +271,7 @@ class Window(Q.QMainWindow):
         self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
         self.timer.start(50)
-        self.refresh()
+        self.refresh(force=True)
         self.redraw()
         self.sync_audio_buttons()
 
@@ -395,52 +399,104 @@ class Window(Q.QMainWindow):
     def button(self,layout,label,fn):
         b=Q.QPushButton(label); b.clicked.connect(fn); layout.addWidget(b); return b
     def err(self,e): Q.QMessageBox.warning(self,'Smart AutoPhase EQ',str(e))
-    def refresh(self):
+    def input_selected(self,*_):
+        self.manual_input=True; self.manual_output=False; self.channels()
+
+    def output_selected(self,*_):
+        self.manual_output=True
+
+    def auto_device_changed(self,enabled):
+        if enabled:
+            self.manual_input=False; self.manual_output=False; self.refresh(force=True)
+
+    def nativeEvent(self,event_type,message):
+        # Windows device-change notification; defer enumeration until idle.
+        if sys.platform=='win32' and hasattr(self,'device_change_pending'):
+            try:
+                import ctypes
+                from ctypes import wintypes
+                msg=wintypes.MSG.from_address(int(message))
+                if msg.message==0x0219 and msg.wParam in (7,0x8000,0x8004):
+                    self.device_change_pending=True
+            except (TypeError,ValueError,OSError): pass
+        return super().nativeEvent(event_type,message)
+
+    def refresh(self,force=False):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
-        self.device.blockSignals(True); self.device.clear(); self.output_rows=[]
+        self.last_device_scan=time.monotonic()
         try:
-            # Never terminate/reinitialize PortAudio during app use; restart app after hotplug if necessary.
-            hosts=sd.query_hostapis(); devs=sd.query_devices(); rows=[]
+            hosts=sd.query_hostapis(); devs=sd.query_devices(); inputs=[]; outputs=[]
             for i,d in enumerate(devs):
-                host=hosts[d['hostapi']]['name']
-                if '--safe-audio' in sys.argv and 'ASIO' in host.upper(): continue
-                if d['max_output_channels']>0 and ('ASIO' in host.upper() or 'WASAPI' in host.upper()):
-                    self.output_rows.append((i,int(d['max_output_channels']),host,d['name'],int(hosts[d['hostapi']].get('default_output_device',-1))==i))
-                if d['max_input_channels']>=2:
-                    rows.append((0 if 'WASAPI' in host.upper() else 2 if 'ASIO' in host.upper() else 1,i,d,host))
-            for _,i,d,h in sorted(rows,key=lambda a:(a[0],a[1])): self.device.addItem(f"{h} | {d['name']} ({d['max_input_channels']} in)",(i,int(d['max_input_channels']),int(d['max_output_channels']),h))
+                host=hosts[d['hostapi']]; name=host['name']
+                if '--safe-audio' in sys.argv and 'ASIO' in name.upper(): continue
+                ni,no=int(d['max_input_channels']),int(d['max_output_channels'])
+                if no>0 and ('ASIO' in name.upper() or 'WASAPI' in name.upper()):
+                    outputs.append((i,no,name,d['name'],int(host.get('default_output_device',-1))==i))
+                if ni>=2: inputs.append((i,ni,no,name,d['name'],int(host.get('default_input_device',-1))==i))
+            signature=device_detection.signature(inputs,outputs)
+            changed=signature!=self.device_signature
+            if not changed and not force:
+                if self.device_change_pending:
+                    self.detect_note.setText('Windows device change detected. If the new interface is missing, restart this app to reload audio endpoints.')
+                    self.device_change_pending=False
+                return
+            old=self.device.currentData(); oldrow=next((r for r in self.input_rows if old and r[0]==old[0]),None)
+            self.input_rows=inputs; self.output_rows=outputs; self.device_signature=signature; self.device_change_pending=False
+            inputs=sorted(inputs,key=device_detection.input_key)
+            self.device.blockSignals(True); self.device.clear()
+            for i,ni,no,h,name,default in inputs:
+                self.device.addItem(f'{h} | {name} ({ni} in)',(i,ni,no,h))
+            self.device.setCurrentIndex(-1)
+            selected=None
+            if oldrow and (self.manual_input or not self.auto_device.isChecked()):
+                selected=next((r for r in inputs if (r[3],r[4])==(oldrow[3],oldrow[4])),None)
+                if selected is None: self.manual_input=False; self.manual_output=False
+            if selected is None and self.auto_device.isChecked():
+                selected=device_detection.best_input(inputs)
+                self.manual_output=False
+            if selected:
+                for i in range(self.device.count()):
+                    if self.device.itemData(i)[0]==selected[0]: self.device.setCurrentIndex(i); break
+            self.device.blockSignals(False)
             if not getattr(self,'connected',False):
                 self.device.currentIndexChanged.connect(self.channels); self.connected=True
-        except Exception as e: self.status.setText(f'Device scan: {e}')
-        finally:
-            self.device.blockSignals(False); self.channels()
+            self.channels()
+        except Exception as e:
+            self.device.blockSignals(False); self.detect_note.setText(f'Device scan: {e}'); logging.exception('Device enumeration failed')
+
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
         old=self.output_device.currentData(); host=d[3] if d else None
         if host!=self.output_host:
             if self.output_host is not None: self.noise_armed_by_host[self.output_host]=self.noise_arm.isChecked()
-            self.output_host=host
-            self.noise_arm.blockSignals(True)
+            self.output_host=host; self.noise_arm.blockSignals(True)
             self.noise_arm.setChecked(self.noise_armed_by_host.get(host,bool(host and 'WASAPI' in host.upper())))
             self.noise_arm.blockSignals(False)
+        row=next((r for r in self.input_rows if d and r[0]==d[0]),None)
+        candidates,matched=device_detection.output_candidates(row,self.output_rows)
         self.output_device.blockSignals(True); self.output_device.clear()
-        rows=[x for x in self.output_rows if d and x[2]==host and ('ASIO' not in host.upper() or x[0]==d[0])]
-        rows.sort(key=lambda x:(not x[4],x[0]))
-        for idx,n,h,name,default in rows: self.output_device.addItem(name,(idx,n,h))
-        if old:
-            for i in range(self.output_device.count()):
-                if self.output_device.itemData(i)[0]==old[0]: self.output_device.setCurrentIndex(i); break
+        for idx,n,h,name,default in candidates: self.output_device.addItem(name,(idx,n,h))
+        self.output_device.setCurrentIndex(-1)
+        chosen=old[0] if old and self.manual_output and any(x[0]==old[0] for x in candidates) else matched[0] if matched else None
+        for i in range(self.output_device.count()):
+            if self.output_device.itemData(i)[0]==chosen: self.output_device.setCurrentIndex(i); break
         self.output_device.blockSignals(False); self.output_channels()
+        if row:
+            label=device_detection.vendor(row[4]) or row[4]
+            self.detect_note.setText(f'Detected: {row[4]} | {host}'+(' · matched output' if matched else ' · select output if needed'))
+            if self.audio_state=='idle': self.engine_name.setText(str(label).title()+' · TF 1')
+        else:
+            self.detect_note.setText('No dedicated 2-channel sound card detected. Connect the interface and allow Windows to recognize it. Manual input selection remains available.')
 
     def output_channels(self,*_):
         d=self.output_device.currentData(); outputs=d[1] if d else 0
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
         self.noise_output.setMaximum(max(1,outputs))
-        self.output_device.setEnabled(idle and outputs>0); self.noise_arm.setEnabled(idle and outputs>0)
+        self.output_device.setEnabled(idle and self.output_device.count()>0); self.noise_arm.setEnabled(idle and outputs>0)
         self.noise_output.setEnabled(idle and outputs>0 and self.noise_arm.isChecked())
         self.noise_pair.setEnabled(idle and outputs>1 and self.noise_arm.isChecked())
         if self.audio_state=='idle':
-            self.generator_note.setText('Select WASAPI/ASIO input & output' if not outputs else 'Ready · Run, then On' if self.noise_arm.isChecked() else 'Enable generator before Run')
+            self.generator_note.setText('Select matching output' if not outputs and self.output_device.count() else 'No matching audio output' if not outputs else 'Ready · Run, then On' if self.noise_arm.isChecked() else 'Enable generator before Run')
         if d: self.output_device.setToolTip(self.output_device.currentText())
 
     def set_noise(self, playing):
@@ -453,7 +509,7 @@ class Window(Q.QMainWindow):
 
     def sync_audio_buttons(self):
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
-        for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(idle)
+        for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn,self.auto_device]: w.setEnabled(idle)
         if idle: self.channels()
         running=self.audio_state=='running'
         self.stop_btn.setEnabled(running); self.engine_play.setEnabled(idle)
@@ -462,7 +518,7 @@ class Window(Q.QMainWindow):
         for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn,self.delay): w.setEnabled(running and not self.held)
         self.noise_play.setEnabled(running and not self.held and self.engine is not None and getattr(self.engine,'generator_available',False))
         self.engine_led.setStyleSheet('color:'+('#36d13c' if running and not self.held else '#d8b04b' if self.held else '#686f73'))
-        self.engine_name.setText('TF 1 · HOLD' if self.held else 'TF 1 · DEMO' if running and getattr(self,'demo',False) else 'TF 1')
+        self.engine_name.setText('TF 1 · HOLD' if self.held else 'TF 1 · DEMO' if running and getattr(self,'demo',False) else ((device_detection.vendor(self.device.currentText()) or 'TF 1').title() if self.device.currentData() else 'TF 1'))
 
     def start(self,demo):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after or self.engine is not None: return
@@ -532,6 +588,7 @@ class Window(Q.QMainWindow):
     def reset_average(self): self.audio_command('reset')
     def tick(self):
         now=time.monotonic()
+        if self.audio_state=='idle' and not self.audio_fault and now>=self.restart_after and (now-self.last_device_scan>=5 or self.device_change_pending and now-self.last_device_scan>=1): self.refresh()
         seconds=int(now-self.started_at if self.started_at is not None else self.elapsed)
         if not self.timer_label.isHidden(): self.timer_label.setText(f'{seconds//60:02d}:{seconds%60:02d}')
         if self.audio_state=='idle' and not self.audio_fault and self.restart_after and now>=self.restart_after:
