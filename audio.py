@@ -116,7 +116,7 @@ class AudioEngine:
                     nonlocal offset, gain
                     if self.stop_event.is_set():
                         outdata.fill(0); return
-                    target = float(np.clip(self.noise_gain,0.,10**(-10/20)))
+                    target = max(0., min(self.noise_gain, 0.31622776601683794))
                     outdata.fill(0)
                     output = outdata[:, selected]
                     if gain or target:
@@ -127,7 +127,8 @@ class AudioEngine:
                             offset = (offset + count) % len(waveform)
                             written += count
                         if gain != target:
-                            end=gain+float(np.clip(target-gain,-.1*frames/(.03*self.fs),.1*frames/(.03*self.fs)))
+                            step=.1*frames/(.03*self.fs)
+                            end=gain+max(-step,min(step,target-gain))
                             output *= np.linspace(gain,end,frames,dtype=np.float32)
                         else:
                             end=target; output *= gain
@@ -146,6 +147,9 @@ class AudioEngine:
 
                 self.generator_available=True
                 settings['device']=(device,output_device)
+                if not asio:
+                    # Shared-mode playback: favor a larger buffer over low latency.
+                    settings['latency']=(.15,.15)
                 self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
                                         extra_settings=(extra, output_settings), **settings)
             self.last_audio_block = time.monotonic()
