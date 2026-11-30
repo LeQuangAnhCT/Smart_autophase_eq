@@ -221,34 +221,52 @@ class Window(Q.QMainWindow):
         self.output_rows=[]; self.input_rows=[]; self.output_host=None; self.noise_armed_by_host={}; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
 
         self.spectro=None; self.spectro_last_slot=None; self.spectro_last_trace=None; self.spectro_epoch=None
-        self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(570,560)
-        dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; dl.addWidget(tabs)
+        self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(620,480)
+        dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; tabs.tabBar().hide(); dl.addWidget(tabs)
         measure=Q.QWidget(); tabs.addTab(measure,'Measure')
-        m=Q.QVBoxLayout(measure); m.setContentsMargins(10,10,10,10); m.setSpacing(7)
-        m.addWidget(self.heading('INPUT DEVICE'))
-        self.device=Q.QComboBox(); self.device.setPlaceholderText('Connect or select audio interface'); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
-        self.auto_device=Q.QCheckBox('Automatically select sound card'); self.auto_device.setChecked(True); m.addWidget(self.auto_device)
-        self.detect_note=Q.QLabel('Detecting installed audio endpoints…'); self.detect_note.setWordWrap(True); m.addWidget(self.detect_note)
-        self.refresh_btn=self.button(m,'Refresh / Auto detect',lambda:self.refresh(force=True))
+        m=Q.QVBoxLayout(measure); m.setContentsMargins(12,12,12,12); m.setSpacing(9)
+        def group(title):
+            frame=Q.QFrame(); frame.setObjectName('settingsGroup'); m.addWidget(frame)
+            layout=Q.QVBoxLayout(frame); layout.setContentsMargins(12,10,12,10); layout.setSpacing(7)
+            layout.addWidget(self.heading(title)); return layout
+        def field(row,label,widget):
+            col=Q.QVBoxLayout(); col.setSpacing(4); col.addWidget(Q.QLabel(label)); col.addWidget(widget); row.addLayout(col,1)
+        devices=group('INPUT DEVICE')
+        self.device=Q.QComboBox(); self.device.setPlaceholderText('Connect or select audio interface'); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        row=Q.QHBoxLayout(); devices.addLayout(row); field(row,'Sound card',self.device)
+        self.refresh_btn=self.button(row,'↻',lambda:self.refresh(force=True)); self.refresh_btn.setToolTip('Refresh devices')
+        self.auto_device=Q.QCheckBox('Automatically select sound card'); self.auto_device.setChecked(True); devices.addWidget(self.auto_device)
+        self.detect_note=Q.QLabel('Detecting installed audio endpoints…'); self.detect_note.setObjectName('muted'); self.detect_note.setWordWrap(True); devices.addWidget(self.detect_note)
         self.device.activated.connect(self.input_selected); self.output_device.activated.connect(self.output_selected)
         self.auto_device.toggled.connect(self.auto_device_changed)
-        if '--safe-audio' in sys.argv:
-            safe=Q.QLabel('Safe audio mode · ASIO disabled'); safe.setWordWrap(True); m.addWidget(safe)
+        routing=group('INPUT / OUTPUT')
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setRange(1,2); self.mic.setRange(1,2); self.ref.setValue(2); self.mic.setValue(1)
-        form=Q.QFormLayout(); m.addLayout(form)
-        for label,w in [('Reference (electrical loopback)',self.ref),('Measurement (microphone)',self.mic)]: form.addRow(label,w)
-        self.swap_btn=self.button(m,'Swap REF / MIC',self.swap_channels)
-        self.route_btn=self.button(m,'Check routing / delay (no change)',self.check_routing); self.route_btn.setEnabled(False)
-        self.route_note=Q.QLabel('REF = electrical stimulus; MIC = measured response. Compare the physical input numbers with Smaart.'); self.route_note.setWordWrap(True); m.addWidget(self.route_note)
-        self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
-        self.wiring_preset=self.button(m,'Preset: MIC 1 / REF 2 / OUT 2 + loopback OUT 1',self.apply_wiring_preset)
-        self.wiring_preset.setToolTip('Selects both output channels only after you confirm your physical cables. Does not start audio.')
+        row=Q.QHBoxLayout(); routing.addLayout(row); field(row,'MIC — Measurement',self.mic); field(row,'REF — Reference',self.ref)
+        self.ref.setToolTip('Reference (electrical loopback)'); self.mic.setToolTip('Measurement (microphone)')
+        self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)')
         self.noise_pair.setToolTip('Confirm the physical wiring: OUT 1 to line IN 2, OUT 2 to loudspeaker. Output stays muted until On.')
+        # Reparent the actual controls instead of maintaining a second set.
+        gn.removeWidget(self.output_device); gn.removeWidget(self.noise_arm); gout.removeWidget(self.noise_output)
+        row=Q.QHBoxLayout(); routing.addLayout(row); field(row,'Output device',self.output_device); field(row,'Speaker output',self.noise_output)
+        routing.addWidget(self.noise_pair); routing.addWidget(self.noise_arm)
+        self.swap_btn=Q.QPushButton(self.settings); self.swap_btn.hide()
+        self.wiring_preset=Q.QPushButton(self.settings); self.wiring_preset.hide()
+        self.route_btn=self.button(tools,'Check',self.check_routing); self.route_btn.setToolTip('Check routing / delay (no change)'); self.route_btn.setEnabled(False)
+        self.route_note=Q.QLabel(); self.route_note.hide()
+        config.addAction('Focusrite routing preset',self.apply_wiring_preset)
+        measurement=group('MEASUREMENT SETTINGS')
+        acquisition.removeWidget(self.fs); acquisition.removeWidget(self.n)
+        for index in range(acquisition.count()-1,-1,-1):
+            widget=acquisition.itemAt(index).widget()
+            if isinstance(widget,Q.QLabel) and widget.text() in ('Sample rate (Hz)','FFT size'):
+                acquisition.removeWidget(widget); widget.deleteLater()
+        row=Q.QHBoxLayout(); measurement.addLayout(row); field(row,'Sample rate (Hz)',self.fs); field(row,'FFT size',self.n)
+        m.addStretch()
         self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn,self.wiring_preset]
         self.output_device.currentIndexChanged.connect(self.output_channels)
         self.noise_arm.toggled.connect(self.output_channels)
-        routing_note=Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'); routing_note.setWordWrap(True); m.addWidget(routing_note)
-        self.button(m,'Driver Manager',self.driver_dialog); m.addStretch()
+        self.ref.valueChanged.connect(lambda _:self.ensure_distinct_channels(self.ref,self.mic))
+        self.mic.valueChanged.connect(lambda _:self.ensure_distinct_channels(self.mic,self.ref))
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
         e=Q.QVBoxLayout(eq); e.setContentsMargins(6,6,6,6); e.setSpacing(5); e.addWidget(self.heading('TARGET / CROSSOVER'))
         form=Q.QFormLayout(); e.addLayout(form)
@@ -314,6 +332,12 @@ class Window(Q.QMainWindow):
 
     def strip_title(self,text):
         label=Q.QLabel(text); label.setObjectName('stripTitle'); label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); return label
+
+    def ensure_distinct_channels(self, changed, other):
+        if changed.value()!=other.value(): return
+        candidate=next((v for v in range(other.minimum(),other.maximum()+1) if v!=changed.value()),None)
+        if candidate is not None:
+            blocker=C.QSignalBlocker(other); other.setValue(candidate); del blocker
 
     def open_settings(self,index):
         self.settings_tabs.setCurrentIndex(index); self.settings.show(); self.settings.raise_(); self.settings.activateWindow()
@@ -667,13 +691,13 @@ class Window(Q.QMainWindow):
         out=self.output_device.currentData()
         if not out or out[1]<2: return self.err('Connect a matching two-channel output device first')
         if Q.QMessageBox.question(self,'Loopback wiring','Confirm: IN 1 = measurement microphone; OUT 1 connects to line IN 2 (no phantom power); OUT 2 connects to loudspeaker. Turn down the loudspeaker level. Set this routing?')!=Q.QMessageBox.StandardButton.Yes:return
-        self.ref.setValue(2); self.mic.setValue(1); self.noise_output.setValue(2); self.noise_pair.setChecked(True); self.noise_arm.setChecked(True)
+        blockers=[C.QSignalBlocker(self.ref),C.QSignalBlocker(self.mic)]; self.ref.setValue(2); self.mic.setValue(1); blockers.clear(); self.noise_output.setValue(2); self.noise_pair.setChecked(True); self.noise_arm.setChecked(True)
         self.noise_level.setValue(-10); self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
         self.route_note.setText('Preset applied. Generator remains muted until Run then On.')
 
     def swap_channels(self):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
-        a,b=self.ref.value(),self.mic.value(); self.ref.setValue(b); self.mic.setValue(a)
+        a,b=self.ref.value(),self.mic.value(); blockers=[C.QSignalBlocker(self.ref),C.QSignalBlocker(self.mic)]; self.ref.setValue(b); self.mic.setValue(a); blockers.clear()
         self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
         self.route_note.setText(f'REF = input {b}; MIC = input {a}. Verify cables before Run. Saved traces are unchanged.')
 
