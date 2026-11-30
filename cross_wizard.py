@@ -1,11 +1,31 @@
 """Guided live measurement; does not change speaker DSP or automate muting."""
 import numpy as np
-from PySide6 import QtWidgets as Q, QtCore as C
+from PySide6 import QtWidgets as Q, QtCore as C, QtGui as G
+from pathlib import Path
+from cross_import import load_captures
 import pyqtgraph as pg
 from display_processing import break_phase_wrap
 from auto_cross import analyze, RCF_MODELS, TARGETS, complex_samples
 from dsp import eq_curve
 import advisor
+
+class DropSlot(Q.QPushButton):
+    def __init__(self,role,wizard):
+        super().__init__('＋ '+role+' · Kéo thả / chọn file')
+        self.role=role; self.wizard=wizard; self.setAcceptDrops(True); self.setMinimumHeight(55)
+        self.clicked.connect(lambda:self.wizard.choose_capture(role))
+    def dragEnterEvent(self,event):
+        if event.mimeData().hasUrls() or event.source() is self.wizard.w.list:event.acceptProposedAction()
+    def dropEvent(self,event):
+        if event.source() is self.wizard.w.list:
+            items=self.wizard.w.list.selectedItems()
+            if len(items)==1:self.wizard.assign_capture(self.role,self.wizard.w.traces[self.wizard.w.list.row(items[0])])
+            else:self.wizard.status.setText('Chọn đúng một đường đo để kéo.')
+        elif event.mimeData().hasUrls():
+            urls=event.mimeData().urls()
+            if len(urls)==1 and urls[0].isLocalFile():self.wizard.import_capture(self.role,urls[0].toLocalFile())
+            else:self.wizard.status.setText('Kéo một file vào mỗi ô loa.')
+        event.acceptProposedAction()
 
 class CrossWizard(Q.QDialog):
     def __init__(self, parent):
@@ -14,10 +34,16 @@ class CrossWizard(Q.QDialog):
         self.engine=None; self.locked=None; self.epoch=None; self.traces={}; self.pending=None; self.step=0; self.result=None
         layout=Q.QVBoxLayout(self)
         bar=Q.QHBoxLayout(); layout.addLayout(bar)
+        self.source=Q.QComboBox(); self.source.addItems(['Dữ liệu đã lưu','Đo trực tiếp']); bar.addWidget(self.source)
         self.mode=Q.QComboBox(); self.mode.addItems(['2-Way: FULL + SUB','3-Way: LOW + MID + HIGH']); bar.addWidget(self.mode)
         self.target=Q.QComboBox(); self.target.addItems(list(TARGETS)); bar.addWidget(self.target)
         self.environment=Q.QComboBox(); self.environment.addItems(list(advisor.PROFILES)); self.environment.setCurrentText('Indoor / reflective'); bar.addWidget(self.environment)
         self.models=Q.QHBoxLayout(); layout.addLayout(self.models)
+        self.import_panel=Q.QWidget(); self.import_layout=Q.QVBoxLayout(self.import_panel); layout.addWidget(self.import_panel)
+        self.slots_row=Q.QHBoxLayout(); self.import_layout.addLayout(self.slots_row)
+        self.image_note=Q.QLabel(); self.image_note.setWordWrap(True); self.import_layout.addWidget(self.image_note)
+        self.image_btn=Q.QPushButton('Xem ảnh tham khảo'); self.image_btn.clicked.connect(self.view_image); self.import_layout.addWidget(self.image_btn)
+        self.images={}; self.slots={}
         self.stage=Q.QLabel(); self.stage.setObjectName('heading'); layout.addWidget(self.stage)
         self.instructions=Q.QLabel(); self.instructions.setWordWrap(True); layout.addWidget(self.instructions)
         self.confirm=Q.QCheckBox('Đã thực hiện thao tác và giữ nguyên gain, mic, REF'); layout.addWidget(self.confirm)
@@ -30,13 +56,60 @@ class CrossWizard(Q.QDialog):
         self.status=Q.QLabel(); self.status.setWordWrap(True); layout.addWidget(self.status)
         self.phase=pg.PlotWidget(); self.mag=pg.PlotWidget()
         for plot,label in ((self.phase,'Phase (°)'),(self.mag,'Magnitude (dB)')):
-            plot.setBackground('#080e14'); plot.setLogMode(x=True,y=False); plot.showGrid(x=True,y=True,alpha=.2); plot.setLabel('left',label); plot.setXRange(np.log10(20),np.log10(20000),padding=0); plot.addLegend(); layout.addWidget(plot,1)
-        self.phase.setYRange(-180,180,padding=0)
+            plot.setBackground('#080e14'); plot.setLogMode(x=True,y=False); plot.showGrid(x=True,y=True,alpha=.2); plot.setLabel('left',label); plot.setXRange(np.log10(20),np.log10(20000),padding=0); plot.addLegend(); plot.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (20,31.5,63,125,250,500,1000,2000,4000,8000,16000)]]); layout.addWidget(plot,1)
+        self.phase.setYRange(-180,180,padding=0); self.mag.setYRange(-30,20,padding=0)
         self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMaximumHeight(175); layout.addWidget(self.report)
         self.copy=Q.QPushButton('Sao chép kết quả'); self.copy.clicked.connect(lambda:Q.QApplication.clipboard().setText(self.report.toPlainText())); layout.addWidget(self.copy)
-        self.mode.currentIndexChanged.connect(self.restart); self.target.currentIndexChanged.connect(self.invalidate); self.environment.currentIndexChanged.connect(self.invalidate)
+        self.source.currentIndexChanged.connect(self.restart); self.mode.currentIndexChanged.connect(self.restart); self.target.currentIndexChanged.connect(self.invalidate); self.environment.currentIndexChanged.connect(self.invalidate)
         self.timer=C.QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(200)
         self.restart()
+    def saved_mode(self):return self.source.currentIndex()==0
+    def choose_capture(self,role):
+        choices=['Mở file…']+[f'{i+1}. {t.name} [{t.role}]' for i,t in enumerate(self.w.traces)]
+        choice,ok=Q.QInputDialog.getItem(self,'Chọn '+role,'Đường đo đã lưu',choices,0,False)
+        if not ok:return
+        if choice==choices[0]:
+            p,_=Q.QFileDialog.getOpenFileName(self,'Chọn dữ liệu '+role,'','Đường đo / ảnh (*.npz *.csv *.png *.jpg *.jpeg *.webp *.trf)')
+            if p:self.import_capture(role,p)
+        else:self.assign_capture(role,self.w.traces[choices.index(choice)-1])
+    def assign_capture(self,role,t):
+        self.traces[role]=t.clone(t.name,t.color); self.traces[role].role=role
+        self.images.pop(role,None); self.result=None; self.report.clear(); self.update_slots(); self.draw()
+    def import_capture(self,role,path):
+        try:
+            ext=Path(path).suffix.lower()
+            if ext in ('.png','.jpg','.jpeg','.webp'):
+                reader=G.QImageReader(path); size=reader.size()
+                if not size.isValid() or size.width()*size.height()>24000000:raise ValueError('Ảnh không hợp lệ hoặc quá lớn')
+                image=reader.read()
+                if image.isNull():raise ValueError('Không đọc được ảnh')
+                self.images[role]=(Path(path).name,image); self.traces.pop(role,None)
+                self.result=None; self.report.clear(); self.update_slots(); self.draw(); return
+            if ext=='.trf':raise ValueError('Chưa hỗ trợ TRF. Xuất dữ liệu số có Phase, Magnitude, Coherence và metadata delay.')
+            traces=load_captures(path)
+            if not traces:raise ValueError('File không có đường đo')
+            if len(traces)>1:
+                names=[f'{i+1}. {t.name}' for i,t in enumerate(traces)]
+                name,ok=Q.QInputDialog.getItem(self,'Chọn đường đo',role,names,0,False)
+                if not ok:return
+                t=traces[names.index(name)]
+            else:t=traces[0]
+            self.assign_capture(role,t)
+        except Exception as ex:self.status.setText(str(ex))
+    def update_slots(self):
+        for role,slot in self.slots.items():
+            slot.setText(role+' · '+(self.traces[role].name if role in self.traces else self.images[role][0]+' (ảnh)' if role in self.images else 'Kéo thả / chọn file'))
+        self.image_note.setText('Ảnh chỉ dùng đối chiếu trực quan; chưa trích xuất đường đo. Cần dữ liệu số để tính delay / EQ.' if self.images else 'Kéo Capture từ danh sách bên trái hoặc chọn NPZ / CSV.')
+        self.image_btn.setVisible(bool(self.images))
+        if self.saved_mode():
+            self.confirm.setChecked(False); self.action.setEnabled(set(self.traces)==set(self.roles()))
+            self.status.setText(f'{len(self.traces)}/{len(self.roles())} đường đo đã nạp')
+    def view_image(self):
+        if not self.images:return
+        role,ok=Q.QInputDialog.getItem(self,'Ảnh tham khảo','Loa',list(self.images),0,False)
+        if not ok:return
+        name,image=self.images[role]; dialog=Q.QDialog(self); dialog.setWindowTitle(name)
+        layout=Q.QVBoxLayout(dialog); label=Q.QLabel(); label.setPixmap(G.QPixmap.fromImage(image).scaled(1000,650,C.Qt.AspectRatioMode.KeepAspectRatio,C.Qt.TransformationMode.SmoothTransformation)); layout.addWidget(label); dialog.exec()
     def roles(self):return ['FULL','SUB'] if self.mode.currentIndex()==0 else ['MID','LOW','HIGH']
     def restart(self,*_):
         self.engine=None; self.locked=None; self.epoch=None; self.traces={}; self.pending=None; self.step=0; self.result=None; self.report.clear()
@@ -47,12 +120,23 @@ class CrossWizard(Q.QDialog):
         for role in self.roles():
             label=Q.QLabel(role); self.models.addWidget(label)
             combo=Q.QComboBox(); combo.setEditable(True); combo.addItems(['Custom / không rõ']+RCF_MODELS.get(role,RCF_MODELS['SUB'] if role=='LOW' else RCF_MODELS['FULL'])); self.models.addWidget(combo,1); self.model_fields[role]=combo
-        self.refresh_stage(); self.draw()
+        while self.slots_row.count():
+            item=self.slots_row.takeAt(0)
+            if item.widget():item.widget().deleteLater()
+        self.slots={}; self.images={}
+        for role in self.roles():
+            slot=DropSlot(role,self); self.slots[role]=slot; self.slots_row.addWidget(slot,1)
+        self.refresh_stage(); self.draw(); self.update_slots()
     def invalidate(self,*_):
         self.result=None
-        if self.step>=len(self.roles())+2:self.report.clear()
+        if self.saved_mode() or self.step>=len(self.roles())+2:self.report.clear(); self.draw()
     def refresh_stage(self):
         roles=self.roles(); final=len(roles)+2
+        saved=self.saved_mode()
+        self.import_panel.setVisible(saved); self.run.setVisible(not saved); self.noise.setVisible(not saved); self.back.setVisible(not saved)
+        if saved:
+            self.stage.setText('Nạp đường đo / Phân tích'); self.instructions.setText('Chọn từng loa, xác nhận cùng vị trí micro, REF và gain.')
+            self.confirm.setVisible(True); self.confirm.setChecked(False); self.action.setText('Phân tích Auto Cross / EQ'); self.update_slots(); return
         names=['Đặt micro','Find Delay']+['Đo '+r for r in roles]+['Phân tích']
         self.stage.setText('  /  '.join(('▶ ' if i==self.step else '✓ ' if i<self.step else '')+n for i,n in enumerate(names)))
         self.confirm.setChecked(False); self.confirm.setVisible(self.step<final)
@@ -85,6 +169,13 @@ class CrossWizard(Q.QDialog):
         self.pending=None; self.action.setEnabled(True); self.status.setText(msg)
     def act(self):
         if self.pending:return
+        if self.saved_mode():
+            if not self.confirm.isChecked():self.status.setText('Xác nhận cùng vị trí mic, REF và gain trước khi phân tích.');return
+            if self.w.audio_state!='idle':self.status.setText('Dừng đo trước khi phân tích.');return
+            try:
+                self.result=analyze(dict(self.traces),self.mode.currentIndex()+2,self.target.currentText(),self.environment.currentText()); self.show_result()
+            except Exception as ex:self.fail(str(ex))
+            return
         final=len(self.roles())+2
         if self.step==final:
             if self.w.audio_state!='idle':self.status.setText('Dừng đo trước khi phân tích để tránh ảnh hưởng âm thanh.');return
@@ -121,7 +212,7 @@ class CrossWizard(Q.QDialog):
         elif self.pending[0]=='reset' and kind=='cross_reset':
             self.pending=('capture',self.pending[1],0)
     def poll(self):
-        if not self.isVisible():return
+        if not self.isVisible() or self.saved_mode():return
         e=self.w.engine; self.noise.setText('Pink Noise ON' if self.w.noise_play.isChecked() else 'Pink Noise OFF')
         self.run.setText('Stop' if self.w.audio_state=='running' else 'Start')
         self.noise.setEnabled(self.w.noise_play.isEnabled())
