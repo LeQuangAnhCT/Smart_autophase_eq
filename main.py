@@ -208,7 +208,7 @@ class Window(Q.QMainWindow):
         gn=Q.QVBoxLayout(gen); gn.setContentsMargins(5,4,5,5); gn.setSpacing(3); gn.addWidget(self.strip_title('Signal Generator'))
         gline=Q.QHBoxLayout(); gline.setSpacing(3); gn.addLayout(gline)
         self.noise_type=Q.QComboBox(); self.noise_type.addItem('Pink Noise'); self.noise_type.setToolTip('Band-limited pink noise'); gline.addWidget(self.noise_type,1)
-        self.noise_level=Q.QSpinBox(); self.noise_level.setRange(-65,-20); self.noise_level.setValue(-40); self.noise_level.setSuffix(' dB'); self.noise_level.setToolTip('Digital peak level (dBFS); limited to -20 dBFS'); self.noise_level.setMaximumWidth(76); gline.addWidget(self.noise_level)
+        self.noise_level=Q.QSpinBox(); self.noise_level.setRange(-65,-10); self.noise_level.setValue(-10); self.noise_level.setSuffix(' dB'); self.noise_level.setToolTip('Digital peak level (dBFS); limited to -10 dBFS. Lower amplifier gain before enabling.'); self.noise_level.setMaximumWidth(76); gline.addWidget(self.noise_level)
         self.noise_play=self.button(gline,'Off',lambda:None); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.toggled.connect(self.set_noise); self.noise_play.setEnabled(False); self.noise_play.setMinimumWidth(44)
         self.noise_level.valueChanged.connect(lambda _:self.set_noise(self.noise_play.isChecked()))
         gout=Q.QHBoxLayout(); gout.setSpacing(3); gn.addLayout(gout); gout.addWidget(Q.QLabel('Output'))
@@ -668,7 +668,7 @@ class Window(Q.QMainWindow):
         if not out or out[1]<2: return self.err('Connect a matching two-channel output device first')
         if Q.QMessageBox.question(self,'Loopback wiring','Confirm: IN 1 = measurement microphone; OUT 1 connects to line IN 2 (no phantom power); OUT 2 connects to loudspeaker. Turn down the loudspeaker level. Set this routing?')!=Q.QMessageBox.StandardButton.Yes:return
         self.ref.setValue(2); self.mic.setValue(1); self.noise_output.setValue(2); self.noise_pair.setChecked(True); self.noise_arm.setChecked(True)
-        self.noise_level.setValue(-40); self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
+        self.noise_level.setValue(-10); self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
         self.route_note.setText('Preset applied. Generator remains muted until Run then On.')
 
     def swap_channels(self):
