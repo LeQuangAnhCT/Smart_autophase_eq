@@ -35,18 +35,18 @@ class AudioEngine:
         if status: self.dropped+=1
         try: self.blocks.put_nowait(data)
         except queue.Full: self.dropped+=1
-    def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False):
+    def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False,output_device=None):
         with self._state_lock:
             if self._state != 'new': raise RuntimeError('Audio engine is single-use')
             self._state = 'starting'
             try:
-                self._start(device,ref,mic,demo,noise_output,noise_pair)
+                self._start(device,ref,mic,demo,noise_output,noise_pair,output_device)
                 self._state = 'running'
             except Exception:
                 self.stop()
                 raise
 
-    def _start(self,device,ref,mic,demo,noise_output,noise_pair):
+    def _start(self,device,ref,mic,demo,noise_output,noise_pair,output_device=None):
         if not demo:
             dev=sd.query_devices(device); host=sd.query_hostapis(dev['hostapi'])['name']; extra=None; channels=max(ref,mic)+1
             if 'ASIO' in host.upper(): extra=sd.AsioSettings(channel_selectors=[ref,mic]); channels=2
@@ -54,7 +54,7 @@ class AudioEngine:
             sd.check_input_settings(device=device,channels=channels,samplerate=self.fs,dtype='float32',extra_settings=extra)
             def callback(indata,frames,time_info,status):
                 if self.stop_event.is_set(): return
-                data=indata.copy() if extra is not None else np.ascontiguousarray(indata[:,[ref,mic]])
+                data=indata.copy() if 'ASIO' in host.upper() else np.ascontiguousarray(indata[:,[ref,mic]])
                 self._put(data,bool(status))
             settings = dict(device=device, samplerate=self.fs, dtype='float32',
                             blocksize=0, latency='high')
@@ -62,26 +62,40 @@ class AudioEngine:
                 self.stream = sd.InputStream(channels=channels, callback=callback,
                                              extra_settings=extra, **settings)
             else:
-                if extra is None or not 0 <= noise_output < dev['max_output_channels']:
-                    raise ValueError('Pink noise requires an ASIO device with the selected output.')
+                output_device=device if output_device is None else output_device
+                outdev=sd.query_devices(output_device)
+                if outdev['hostapi']!=dev['hostapi'] or not 0<=noise_output<outdev['max_output_channels']:
+                    raise ValueError('Select a valid output on the same host API as the input.')
+                if extra is not None and output_device!=device: raise ValueError('ASIO requires input and output on the same device')
+                if extra is None and 'WASAPI' not in host.upper(): raise ValueError('Generator supports WASAPI and ASIO only')
                 waveform = pink_noise(self.fs)
                 offset = 0
                 gain = 0.
                 self.noise_gain = 0.
-                output_count = min(2, dev['max_output_channels'])
-                first_output = min(noise_output, dev['max_output_channels'] - output_count)
-                if output_count == 2:
-                    first_output -= first_output % 2
-                    first_output = min(first_output, dev['max_output_channels'] - 2)
-                output_settings = sd.AsioSettings(
-                    channel_selectors=list(range(first_output, first_output + output_count)))
+                max_outputs=int(outdev['max_output_channels'])
+                if extra is not None:
+                    output_count=min(2,max_outputs)
+                    first_output=min(noise_output//2*2,max_outputs-output_count)
+                    output_settings=sd.AsioSettings(channel_selectors=list(range(first_output,first_output+output_count)))
+                    selected=noise_output-first_output
+                    paired=1-selected if output_count==2 and noise_pair else None
+                else:
+                    # WASAPI shared mode exposes output endpoints separately.
+                    first_output=0; selected=noise_output
+                    partner=noise_output^1
+                    paired=partner if noise_pair and partner<max_outputs else None
+                    output_count=max(2 if max_outputs>=2 else 1,selected+1,(paired+1) if paired is not None else 1)
+                    output_settings=sd.WasapiSettings(exclusive=False)
+                    extra=sd.WasapiSettings(exclusive=False)
+                sd.check_output_settings(device=output_device,channels=output_count,samplerate=self.fs,dtype='float32',extra_settings=output_settings)
 
                 def duplex(indata, outdata, frames, time_info, status):
                     nonlocal offset, gain
                     if self.stop_event.is_set():
                         outdata.fill(0); return
                     target = self.noise_gain
-                    output = outdata[:, noise_output - first_output]
+                    outdata.fill(0)
+                    output = outdata[:, selected]
                     if gain or target:
                         written = 0
                         while written < frames:
@@ -95,16 +109,12 @@ class AudioEngine:
                             output *= gain
                     else:
                         output.fill(0)
-                    if output_count == 2:
-                        other = outdata[:, 1 - (noise_output - first_output)]
-                        if noise_pair:
-                            other[:] = output
-                        else:
-                            other.fill(0)
+                    if paired is not None: outdata[:,paired]=output
                     gain = target
                     callback(indata, frames, time_info, status)
 
                 self.generator_available=True
+                settings['device']=(device,output_device)
                 self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
                                         extra_settings=(extra, output_settings), **settings)
             self.last_audio_block = time.monotonic()

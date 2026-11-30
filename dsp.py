@@ -66,9 +66,12 @@ class Analyzer:
         H=np.divide(self.sxy,self.sxx,out=np.zeros_like(self.sxy),where=valid)
         coh=np.clip(np.abs(self.sxy)**2/np.maximum(self.sxx*self.syy,1e-30),0,1)
         coh[~valid]=0
-        if self.frames<4: coh[:]=0
+        # Conservative measurement floor; prevent false coherence on silence/crosstalk.
+        quiet=min(np.sqrt(np.mean(x*x)),np.sqrt(np.mean(y*y)))<10**(-75/20)
+        if self.frames<4 or quiet: coh[:]=0
         mag=20*np.log10(np.maximum(np.abs(H),1e-9)); mag[~valid]=np.nan
         phase=np.angle(H,deg=True); phase[~valid]=np.nan
+        if quiet: mag[:]=np.nan; phase[:]=np.nan; self.reset_average()
         amp=np.sqrt(self.syy)*2/self.window.sum(); amp[0]/=2; amp[-1]/=2
         rta=20*np.log10(np.maximum(amp,1e-9))
         return Trace(self.f.copy(),mag,phase,coh,rta,self.fs,self.delay)

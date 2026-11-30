@@ -13,7 +13,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.5.1')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.5.2')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
@@ -192,7 +192,10 @@ class Window(Q.QMainWindow):
         self.noise_output=Q.QSpinBox(); self.noise_output.setMinimum(1); gout.addWidget(self.noise_output,1)
         self.button(gout,'−',lambda:self.noise_level.stepDown()).setToolTip('Reduce generator level by 1 dB')
         self.button(gout,'+',lambda:self.noise_level.stepUp()).setToolTip('Increase generator level by 1 dB')
-        self.generator_note=Q.QLabel('ASIO only · arm in Config'); self.generator_note.setObjectName('muted'); gn.addWidget(self.generator_note)
+        self.output_device=Q.QComboBox(); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
+        self.noise_arm=Q.QCheckBox('Enable generator on Run'); self.noise_arm.setChecked(True); gn.addWidget(self.noise_arm)
+        self.generator_note=Q.QLabel('Choose output before Run'); self.generator_note.setObjectName('muted'); self.generator_note.setWordWrap(True); gn.addWidget(self.generator_note)
+        self.output_rows=[]; self.output_host=None; self.noise_armed_by_host={}
 
         self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(570,560)
         dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; dl.addWidget(tabs)
@@ -206,9 +209,10 @@ class Window(Q.QMainWindow):
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
         form=Q.QFormLayout(); m.addLayout(form)
         for label,w in [('Reference',self.ref),('Measurement',self.mic)]: form.addRow(label,w)
-        self.noise_arm=Q.QCheckBox('Enable ASIO pink noise'); m.addWidget(self.noise_arm)
         self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
-        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair]
+        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device]
+        self.output_device.currentIndexChanged.connect(self.output_channels)
+        self.noise_arm.toggled.connect(self.output_channels)
         routing_note=Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'); routing_note.setWordWrap(True); m.addWidget(routing_note)
         self.button(m,'Driver Manager',self.driver_dialog); m.addStretch()
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
@@ -393,38 +397,59 @@ class Window(Q.QMainWindow):
     def err(self,e): Q.QMessageBox.warning(self,'Smart AutoPhase EQ',str(e))
     def refresh(self):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
-        self.device.clear()
+        self.device.blockSignals(True); self.device.clear(); self.output_rows=[]
         try:
             # Never terminate/reinitialize PortAudio during app use; restart app after hotplug if necessary.
             hosts=sd.query_hostapis(); devs=sd.query_devices(); rows=[]
             for i,d in enumerate(devs):
+                host=hosts[d['hostapi']]['name']
+                if '--safe-audio' in sys.argv and 'ASIO' in host.upper(): continue
+                if d['max_output_channels']>0 and ('ASIO' in host.upper() or 'WASAPI' in host.upper()):
+                    self.output_rows.append((i,int(d['max_output_channels']),host,d['name'],int(hosts[d['hostapi']].get('default_output_device',-1))==i))
                 if d['max_input_channels']>=2:
-                    host=hosts[d['hostapi']]['name']
-                    if '--safe-audio' in sys.argv and 'ASIO' in host.upper(): continue
                     rows.append((0 if 'WASAPI' in host.upper() else 2 if 'ASIO' in host.upper() else 1,i,d,host))
             for _,i,d,h in sorted(rows,key=lambda a:(a[0],a[1])): self.device.addItem(f"{h} | {d['name']} ({d['max_input_channels']} in)",(i,int(d['max_input_channels']),int(d['max_output_channels']),h))
             if not getattr(self,'connected',False):
                 self.device.currentIndexChanged.connect(self.channels); self.connected=True
-            self.channels()
         except Exception as e: self.status.setText(f'Device scan: {e}')
+        finally:
+            self.device.blockSignals(False); self.channels()
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
-        outputs = 0
-        if d and len(d)>3 and 'ASIO' in d[3].upper():
-            outputs = d[2]
-        self.noise_output.setMaximum(max(1, outputs))
-        self.noise_output.setEnabled(outputs > 0)
-        self.noise_arm.setEnabled(outputs > 0)
-        self.noise_pair.setEnabled(outputs > 1)
-        if not outputs:
-            self.noise_arm.setChecked(False)
-        self.generator_note.setText('ASIO · arm in Config' if outputs else 'ASIO output unavailable')
+        old=self.output_device.currentData(); host=d[3] if d else None
+        if host!=self.output_host:
+            if self.output_host is not None: self.noise_armed_by_host[self.output_host]=self.noise_arm.isChecked()
+            self.output_host=host
+            self.noise_arm.blockSignals(True)
+            self.noise_arm.setChecked(self.noise_armed_by_host.get(host,bool(host and 'WASAPI' in host.upper())))
+            self.noise_arm.blockSignals(False)
+        self.output_device.blockSignals(True); self.output_device.clear()
+        rows=[x for x in self.output_rows if d and x[2]==host and ('ASIO' not in host.upper() or x[0]==d[0])]
+        rows.sort(key=lambda x:(not x[4],x[0]))
+        for idx,n,h,name,default in rows: self.output_device.addItem(name,(idx,n,h))
+        if old:
+            for i in range(self.output_device.count()):
+                if self.output_device.itemData(i)[0]==old[0]: self.output_device.setCurrentIndex(i); break
+        self.output_device.blockSignals(False); self.output_channels()
+
+    def output_channels(self,*_):
+        d=self.output_device.currentData(); outputs=d[1] if d else 0
+        idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
+        self.noise_output.setMaximum(max(1,outputs))
+        self.output_device.setEnabled(idle and outputs>0); self.noise_arm.setEnabled(idle and outputs>0)
+        self.noise_output.setEnabled(idle and outputs>0 and self.noise_arm.isChecked())
+        self.noise_pair.setEnabled(idle and outputs>1 and self.noise_arm.isChecked())
+        if self.audio_state=='idle':
+            self.generator_note.setText('Select WASAPI/ASIO input & output' if not outputs else 'Ready · Run, then On' if self.noise_arm.isChecked() else 'Enable generator before Run')
+        if d: self.output_device.setToolTip(self.output_device.currentText())
 
     def set_noise(self, playing):
         playing=bool(playing) and self.audio_state=='running' and not self.held and self.noise_play.isEnabled()
         self.noise_play.setText('On' if playing else 'Off')
         if self.engine is not None:
             self.engine.noise_gain=10**(self.noise_level.value()/20) if playing else 0.
+        if self.audio_state=='running' and self.engine and self.engine.generator_available:
+            self.generator_note.setText('Playing pink noise' if playing else 'Muted · press On')
 
     def sync_audio_buttons(self):
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
@@ -452,13 +477,15 @@ class Window(Q.QMainWindow):
                 if Q.QMessageBox.question(self,'ASIO driver stability','ASIO runs native vendor drivers. If Windows has restarted during measurement, use WASAPI or Demo until the driver is checked. Continue with ASIO?')!=Q.QMessageBox.StandardButton.Yes: return
                 self.asio_confirmed=True
             self.confirm_pair.setChecked(False)
-            noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() else None
+            output=self.output_device.currentData()
+            noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() and output else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
             eng.dsp.average_depth=int(self.average.currentText()); self.clear_peak(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
             logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None)
-            eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked())
+            eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked(),output_device=output[0] if noise_output is not None else None)
             self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
             self.noise_play.setEnabled(noise_output is not None)
+            self.generator_note.setText('Demo · no output' if demo else 'Muted · press On' if eng.generator_available else 'Stop, select output & enable generator')
             self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
         except Exception as e:
             logging.exception('Audio start failed')
@@ -466,7 +493,7 @@ class Window(Q.QMainWindow):
                 try: eng.stop()
                 except Exception: self.audio_fault=True; logging.exception('Failed startup cleanup')
             self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
-            self.err(str(e)+(' — restart application before using audio again' if self.audio_fault else ''))
+            self.err(str(e)+(' — restart application before using audio again' if self.audio_fault else ' — check input/output sample rate and routing; for input-only measurement disable generator before Run.' if not demo else ''))
         finally:
             if self.audio_state=='starting': self.audio_state='idle'
             self.sync_audio_buttons()
@@ -626,7 +653,12 @@ class Window(Q.QMainWindow):
             self.coh_overlay.setData([],[]); self.impulse_curve.setData([],[]); self.impulse_note.setText('No valid transfer function'); return
         if 'mag' in self.visible_plots:
             mask=(t.f>=20)&(t.f<=20000)&np.isfinite(t.coh)
-            self.coh_overlay.setData(np.log10(t.f[mask]),100*t.coh[mask])
+            f=t.f[mask]; values=t.coh[mask]*100
+            if len(f)>1:
+                grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),768)
+                values=uniform_filter1d(np.interp(grid,np.log10(f),values),size=9)
+                self.coh_overlay.setData(grid,values)
+            else: self.coh_overlay.setData([],[])
         now=time.monotonic()
         if self.impulse_pane.isHidden() or (live_only and now-self.last_impulse_at<.5): return
         self.last_impulse_at=now
