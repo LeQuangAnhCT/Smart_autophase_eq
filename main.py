@@ -9,12 +9,13 @@ from dsp import propose_eq, eq_curve, align_pair
 import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
 from display_processing import DisplayAverage
+from spectrum_processing import spectrum_values, spectrum_history_row
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.2')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.3')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -24,7 +25,7 @@ class Window(Q.QMainWindow):
         menu=self.menuBar()
         file_menu=menu.addMenu('File'); file_menu.addAction('Open session',self.load); file_menu.addAction('Save session',self.save); file_menu.addAction('Export CSV',self.export); file_menu.addSeparator(); file_menu.addAction('Exit',self.close)
         config=menu.addMenu('Config'); config.addAction('Refresh devices',self.refresh); config.addAction('Driver Manager',self.driver_dialog)
-        view=menu.addMenu('View'); view.addAction('Transfer Function',lambda:self.set_view('tf')); view.addAction('Spectrum',lambda:self.set_view('rta')); view.addAction('All plots',lambda:self.set_view('all')); view.addAction('Reset zoom',self.reset_zoom)
+        view=menu.addMenu('View'); view.addAction('Transfer Function',lambda:self.set_view('tf')); view.addAction('Spectrum',lambda:self.set_view('rta')); view.addAction('Spectrograph',self.open_spectrograph); view.addAction('All plots',lambda:self.set_view('all')); view.addAction('Reset zoom',self.reset_zoom)
         brand=self.heading('SMART AUTOPHASE EQ'); bar.addWidget(brand); bar.addSpacing(10)
         self.views=Q.QButtonGroup(self); self.view_buttons={}
         for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
@@ -81,7 +82,7 @@ class Window(Q.QMainWindow):
         frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         minor=[(float(np.log10(f*2**(j/3))),'') for f in [15.75]+frequencies for j in (1,2) if 20<=f*2**(j/3)<=20000]
-        for k,title,unit,yrange in [('phase','PHASE','Phase (deg)',(-180,180)),('mag','MAGNITUDE','Level (dB)',(-18,18)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
+        for k,title,unit,yrange in [('phase','PHASE','Phase (deg)',(-180,180)),('mag','MAGNITUDE','Level (dB)',(-18,18)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS RMS',(-120,0))]:
             pane=Q.QFrame(); pane.setObjectName('plotPanel')
             v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0)
             header = Q.QHBoxLayout()
@@ -98,6 +99,11 @@ class Window(Q.QMainWindow):
                 smoothing.setToolTip('Fractional octave display smoothing; does not change captured data')
                 header.addWidget(smoothing)
                 self.smoothing[k] = smoothing
+            if k=='rta':
+                self.rta_bands=Q.QComboBox(); self.rta_bands.addItem('Narrowband RMS',0)
+                for band in (1,3,6,12,24): self.rta_bands.addItem(f'1/{band} octave RMS' if band>1 else '1 octave RMS',band)
+                self.rta_bands.setCurrentIndex(2); header.addWidget(self.rta_bands)
+                self.button(header,'Spectrograph',self.open_spectrograph)
             g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
             g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.16)
             g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
@@ -206,6 +212,7 @@ class Window(Q.QMainWindow):
         self.generator_note=Q.QLabel('Choose output before Run'); self.generator_note.setObjectName('muted'); self.generator_note.setWordWrap(True); gn.addWidget(self.generator_note)
         self.output_rows=[]; self.input_rows=[]; self.output_host=None; self.noise_armed_by_host={}; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
 
+        self.spectro=None; self.spectro_last_slot=None; self.spectro_last_trace=None; self.spectro_epoch=None
         self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(570,560)
         dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; dl.addWidget(tabs)
         measure=Q.QWidget(); tabs.addTab(measure,'Measure')
@@ -282,6 +289,7 @@ class Window(Q.QMainWindow):
         self.plot_coherence.valueChanged.connect(self.redraw)
         self.show_low_coherence.toggled.connect(self.redraw)
         self.stable_display.toggled.connect(self.redraw)
+        self.rta_bands.currentIndexChanged.connect(self.redraw)
         self.timer = C.QTimer(self)
         self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
@@ -304,6 +312,42 @@ class Window(Q.QMainWindow):
         for label,mode in [('Transfer Function','tf'),('Impulse','impulse'),('Spectrum','rta'),('All plots','all')]:
             menu.addAction(label,lambda checked=False,m=mode:self.set_view(m))
         menu.addAction('Reset zoom',self.reset_zoom); menu.exec(self.cursor.mapToGlobal(self.cursor.rect().bottomLeft()))
+
+    def open_spectrograph(self):
+        if self.spectro is None:
+            self.spectro=Q.QDialog(self); self.spectro.setWindowTitle('Live Spectrograph — MIC RMS/bin'); self.spectro.resize(840,430)
+            layout=Q.QVBoxLayout(self.spectro)
+            self.spectro_note=Q.QLabel('60 s history · newest at top · -100 to -20 dBFS RMS/bin · blank = no new FFT'); self.spectro_note.setWordWrap(True); layout.addWidget(self.spectro_note)
+            graph=pg.PlotWidget(); graph.setBackground('#000000'); layout.addWidget(graph,1)
+            graph.setLabel('bottom','Frequency (Hz)'); graph.setLabel('left','Seconds ago')
+            graph.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (31.5,63,125,250,500,1000,2000,4000,8000,16000)]])
+            graph.setXRange(np.log10(20),np.log10(20000),padding=0); graph.setYRange(-60,0,padding=0); graph.getViewBox().disableAutoRange()
+            self.spectro_image=pg.ImageItem(axisOrder='row-major'); graph.addItem(self.spectro_image)
+            cmap=pg.ColorMap(np.array([0.,.25,.5,.75,1.]),np.array([[0,0,0,255],[27,30,110,255],[0,130,135,255],[245,188,35,255],[255,245,210,255]],dtype=np.ubyte))
+            self.spectro_image.setLookupTable(cmap.getLookupTable(nPts=256)); self.spectro_grid=np.linspace(np.log10(20),np.log10(20000),384)
+            self.spectro_data=np.full((120,384),np.nan,dtype=np.float32)
+            self.spectro_image.setImage(self.spectro_data,autoLevels=False,levels=(-100,-20)); self.spectro_image.setRect(C.QRectF(np.log10(20),-60,3,60))
+            bar=Q.QHBoxLayout(); layout.addLayout(bar); self.button(bar,'Clear history',self.clear_spectrograph); self.button(bar,'Close',self.spectro.hide)
+        self.spectro.show(); self.spectro.raise_()
+
+    def clear_spectrograph(self):
+        if self.spectro is None:return
+        self.spectro_data.fill(np.nan); self.spectro_last_slot=None; self.spectro_last_trace=None
+        self.spectro_image.setImage(self.spectro_data,autoLevels=False,levels=(-100,-20))
+
+    def update_spectrograph(self,now):
+        if self.spectro is None or self.spectro.isHidden():return
+        slot=int(now*2)
+        if self.spectro_last_slot==slot:return
+        step=min(120,slot-self.spectro_last_slot) if self.spectro_last_slot is not None else 1
+        self.spectro_last_slot=slot
+        self.spectro_data[:-step]=self.spectro_data[step:]; self.spectro_data[-step:]=np.nan
+        e=self.engine; t=e.latest if e and e.latest_epoch==e.input_epoch and not self.held and not e.clipping and not e.stop_event.is_set() else None
+        if t is not None and t is not self.spectro_last_trace:
+            try:self.spectro_data[-1]=spectrum_history_row(t.f,t.rta,t.fs,self.spectro_grid)
+            except ValueError:pass
+            self.spectro_last_trace=t
+        self.spectro_image.setImage(self.spectro_data,autoLevels=False,levels=(-100,-20))
 
     def show_timer(self):
         self.timer_label.setVisible(self.timer_label.isHidden())
@@ -398,7 +442,8 @@ class Window(Q.QMainWindow):
             faint_mag = plot_value('mag', 'dB', 2, dim=True)
             mag = f'{faint_mag} (low coherence)' if faint_mag else '— dB'
         phase = plot_value('phase', '°', 1) or '— °'
-        self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
+        rms=plot_value('rta','dBFS RMS',1) or '— dBFS RMS'
+        self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {rms}' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
     def update_meters(self,levels=None):
         for i,meter in enumerate(self.meters):
@@ -618,6 +663,7 @@ class Window(Q.QMainWindow):
     def reset_average(self): self.audio_command('reset')
     def tick(self):
         now=time.monotonic()
+        self.update_spectrograph(now)
         if self.audio_state=='idle' and not self.audio_fault and now>=self.restart_after and (now-self.last_device_scan>=5 or self.device_change_pending and now-self.last_device_scan>=1): self.refresh()
         seconds=int(now-self.started_at if self.started_at is not None else self.elapsed)
         if not self.timer_label.isHidden(): self.timer_label.setText(f'{seconds//60:02d}:{seconds%60:02d}')
@@ -740,7 +786,13 @@ class Window(Q.QMainWindow):
                     elif not live_only:
                         self.curves[faint_key].setPen(pg.mkPen(color, width=1))
                     faint_curve = self.curves[faint_key]
-                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask], faint_curve, live_key=key if live_only and id=='live' else None)
+                if k=='rta':
+                    if t.synthetic: self.curves[key].setData([],[]); continue
+                    try: ff,yy=spectrum_values(t.f,t.rta,t.fs,self.rta_bands.currentData())
+                    except ValueError: self.curves[key].setData([],[]); continue
+                    self.set_curve_data(self.curves[key],k,ff,yy,np.ones(len(ff)),live_key=key if live_only and id=='live' else None)
+                else:
+                    self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask], faint_curve, live_key=key if live_only and id=='live' else None)
         if self.preview and not live_only:
             t,filters=self.preview; d,ph=eq_curve(t.f,t.fs,filters); mask=t.f>0
             for k,y in [('mag',t.mag+d),('phase',(t.phase+ph+180)%360-180)]:
@@ -963,7 +1015,9 @@ class Window(Q.QMainWindow):
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
     def closeEvent(self,event):
         if self.audio_state in ('starting','stopping'): event.ignore(); return
-        self.closing=True; self.timer.stop(); self.stop(); self.settings.hide(); event.accept()
+        self.closing=True; self.timer.stop(); self.stop(); self.settings.hide()
+        if self.spectro is not None:self.spectro.hide()
+        event.accept()
 
 STYLE = """
 QWidget { background:#202426; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }
