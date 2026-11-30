@@ -20,20 +20,36 @@ def pink_noise(fs):
 class AudioEngine:
     def __init__(self,fs,n):
         self.stream_error = None
-        self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=32); self.commands=queue.Queue(); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
+        self._state_lock = threading.RLock()
+        self._state = 'new'
+        self.noise_gain = 0.
+        self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=32); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
+        if self.stop_event.is_set(): return
         self.last_audio_block = time.monotonic()
         if status: self.dropped+=1
         try: self.blocks.put_nowait(data)
         except queue.Full: self.dropped+=1
     def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False):
+        with self._state_lock:
+            if self._state != 'new': raise RuntimeError('Audio engine is single-use')
+            self._state = 'starting'
+            try:
+                self._start(device,ref,mic,demo,noise_output,noise_pair)
+                self._state = 'running'
+            except Exception:
+                self.stop()
+                raise
+
+    def _start(self,device,ref,mic,demo,noise_output,noise_pair):
         if not demo:
             dev=sd.query_devices(device); host=sd.query_hostapis(dev['hostapi'])['name']; extra=None; channels=max(ref,mic)+1
             if 'ASIO' in host.upper(): extra=sd.AsioSettings(channel_selectors=[ref,mic]); channels=2
-            if ref==mic: raise ValueError('Choose different reference and microphone channels')
+            if ref==mic or min(ref,mic)<0 or max(ref,mic)>=dev['max_input_channels']: raise ValueError('Choose valid, different reference and microphone channels')
             sd.check_input_settings(device=device,channels=channels,samplerate=self.fs,dtype='float32',extra_settings=extra)
             def callback(indata,frames,time_info,status):
-                data=indata.copy() if extra is not None else indata[:,[ref,mic]].copy()
+                if self.stop_event.is_set(): return
+                data=indata.copy() if extra is not None else np.ascontiguousarray(indata[:,[ref,mic]])
                 self._put(data,bool(status))
             settings = dict(device=device, samplerate=self.fs, dtype='float32',
                             blocksize=0, latency='high')
@@ -57,6 +73,8 @@ class AudioEngine:
 
                 def duplex(indata, outdata, frames, time_info, status):
                     nonlocal offset, gain
+                    if self.stop_event.is_set():
+                        outdata.fill(0); return
                     target = self.noise_gain
                     output = outdata[:, noise_output - first_output]
                     if gain or target:
@@ -84,8 +102,7 @@ class AudioEngine:
                 self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
                                         extra_settings=(extra, output_settings), **settings)
             self.last_audio_block = time.monotonic()
-            try: self.stream.start()
-            except Exception: self.stream.close(); self.stream=None; raise
+            self.stream.start()
         self.thread=threading.Thread(target=self._work,daemon=True); self.thread.start()
         if demo:
             self.demo_thread=threading.Thread(target=self._demo,daemon=True); self.demo_thread.start()
@@ -98,12 +115,14 @@ class AudioEngine:
         seen=0
         while not self.stop_event.is_set():
             try:
-                while True:
+                for _ in range(4):
+                    if self.stop_event.is_set(): return
                     cmd,arg=self.commands.get_nowait()
                     try:
                         if cmd=='find':
                             lag,q=self.dsp.find_delay(); self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
                         elif cmd=='delay': self.dsp.set_delay(arg); self.latest=None; self.frames=0; self.results.put(('delay',(arg,None)))
+                        elif cmd=='reset': self.dsp.reset_average(); self.latest=None; self.frames=0
                     except Exception as e: self.results.put(('error',str(e)))
             except queue.Empty: pass
             try: data=self.blocks.get(timeout=.05)
@@ -124,14 +143,27 @@ class AudioEngine:
                 continue
             self.levels=tuple(20*np.log10(np.maximum(np.sqrt(np.mean(data**2,axis=0)),1e-9)))
             self.clipping=bool(np.max(abs(data))>=.999)
+            if self.clipping:
+                self.latest=None; self.frames=0; self.dsp.clear(); continue
             try:
                 t=self.dsp.push(data)
                 if t is not None: self.latest=t; self.frames=self.dsp.frames
             except Exception as e: self.results.put(('error',str(e))); self.stop_event.set()
     def stop(self):
-        self.stop_event.set()
-        if self.stream is not None:
-            try: self.stream.abort()
-            finally: self.stream.close()
-        for th in (self.thread,self.demo_thread):
-            if th: th.join(timeout=2)
+        with self._state_lock:
+            if self._state=='closed': return
+            if self._state=='fault': raise RuntimeError('Previous audio shutdown failed; restart app after checking driver')
+            self._state='stopping'; self.noise_gain=0.; self.stop_event.set()
+            error=None
+            if self.stream is not None:
+                stream=self.stream; self.stream=None
+                try: stream.abort()
+                except Exception as e: error=e
+                try: stream.close()
+                except Exception as e: error=error or e
+            for th in (self.demo_thread,self.thread):
+                if th and th.ident is not None:
+                    th.join(timeout=3)
+                    if th.is_alive(): error=error or RuntimeError('Audio worker did not stop')
+            self._state='fault' if error else 'closed'
+            if error: raise RuntimeError(f'Audio shutdown failed: {error}')

@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.4.4 — preview
+# Smart AutoPhase EQ v0.5.0 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.4.4-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.5.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -23,8 +23,8 @@ Nếu nối **Output 1 → Input 1** làm tham chiếu và **Output 2 → loa**,
 - Không cập nhật driver khi đang đo. Nếu đang chạy tác vụ scan/download, hãy để hoàn thành trước khi bắt đầu phép đo. Sau khi cài driver, đóng/mở app hoặc restart Windows nếu cần.
 
 ## Giới hạn và kiểm thử
-- DSP H1 transfer function, exponential spectral averaging, coherence và bù delay theo mẫu nguyên ±500 ms. **EQ / Phase** có làm mượt đồ thị theo phân số octave, đường target, xem trước PEQ và căn delay/polarity cho hai trace. Làm mượt chỉ ảnh hưởng hiển thị. RTA hiển thị mức FFT bin dBFS. Chưa có fractional delay, delay tracking, calibration hoặc impulse plot.
-- Giao diện dùng timer 16 ms để hướng tới 60 FPS. Đường live chỉ vẽ lại khi có kết quả FFT mới, tốc độ phụ thuộc kích thước FFT và sample rate. Chưa benchmark FPS trên phần cứng thật.
+- DSP H1 transfer function, exponential spectral averaging, coherence và bù delay theo mẫu nguyên ±500 ms. **EQ / Phase** có làm mượt đồ thị theo phân số octave, đường target, xem trước PEQ và căn delay/polarity cho hai trace. Làm mượt chỉ ảnh hưởng hiển thị. RTA hiển thị mức FFT bin dBFS. Chưa có fractional delay, delay tracking, calibration. Impulse preview là IFFT của transfer function có giới hạn dải tần/coherence, không phải impulse thô đã hiệu chuẩn.
+- Giao diện dùng timer 50 ms; live plot giới hạn 10 Hz, meter khoảng 6–7 Hz, impulse khoảng 2 Hz. Đường live chỉ vẽ lại khi có kết quả FFT mới, tốc độ phụ thuộc kích thước FFT và sample rate. Chưa benchmark FPS trên phần cứng thật.
 - `python -m unittest discover -s tests -v` chạy test delay +/-600 samples, transfer gain/phase/coherence qua ring wrap, PEQ và pair alignment, lưu/mở.
 - CI Windows chạy test và khởi tạo UI offscreen. Workflow build installer EXE chưa ký số và kiểm tra khởi chạy Demo, cài đặt/gỡ cài đặt trên Windows.
 
@@ -46,3 +46,9 @@ Nếu repo đã có commit, clone trước, sao chép source vào repo rồi com
 - Màu xanh/vàng/đỏ cho vùng phase của cặp tin cậy đầu tiên; mag vàng đỉnh, tím dip không boost, xám coherence thấp. EQ preview cho trace đầu tiên, giới hạn cut/Q theo môi trường; target tương đối, không phải SPL. Không tự thay đổi DSP phần cứng. Đo lại tổng và nhiều vị trí.
 - Load synthetic case: 13 tình huống tạo từ mô hình lọc, delay, polarity, phản xạ và coherence giả lập; dữ liệu có nhãn SYNTH, không phải đo thực địa. Có thể Save NPZ và Export CSV. Không trộn synthetic với đo thật.
 - AI tab gửi dữ liệu đo đã lấy mẫu, vai trò, môi trường và báo cáo DSP khi có API key và xác nhận. Không tự gọi API. API không phải công cụ tính delay chính; các ngưỡng là heuristic cần hiệu chỉnh bằng đo thực.
+
+## Stability v0.5.0
+- Nếu Windows từng tự restart khi Run/Stop, ngừng thử ASIO trên máy thật cho tới khi kiểm tra driver chính hãng, Event Viewer / Reliability Monitor và minidump. WASAPI được ưu tiên mặc định; Demo không mở hardware stream. ASIO cần xác nhận một lần mỗi phiên. Không đảm bảo ngăn được lỗi kernel/driver.
+- Audio engine single-use, shutdown idempotent, khóa Run/Stop/Refresh trong chuyển trạng thái, cooldown 3 giây, chặn mở lại sau lỗi shutdown, không gọi private PortAudio terminate/initialize. Refresh chỉ liệt kê thiết bị hiện có; khởi động lại app nếu hotplug không nhận.
+- Log xoay vòng audio.log và fault.log trong thư mục AppLocalDataLocation. Không ghi API key. Single instance hạn chế xung đột thiết bị. Kiểm thử CI dùng Demo và mock, không stress test ASIO thật.
+- TF workspace: impulse ước lượng phía trên, phase và magnitude nền đen, coherence trục phải độc lập, spectrum và all plots riêng. Không sao chép tài nguyên Smaart.

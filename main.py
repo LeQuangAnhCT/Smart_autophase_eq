@@ -1,4 +1,4 @@
-import sys, os, threading, queue, json, csv
+import sys, os, threading, queue, json, csv, time, logging, faulthandler
 from pathlib import Path
 import numpy as np
 from scipy.ndimage import uniform_filter1d
@@ -7,17 +7,23 @@ import pyqtgraph as pg
 from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
 import storage, drivers, ai, advisor
+from diagnostics import impulse_preview
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.4.4')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.5.0')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
+        self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
         root=Q.QWidget(); self.setCentralWidget(root)
         outer=Q.QVBoxLayout(root); outer.setContentsMargins(5,5,5,5); outer.setSpacing(4)
         bar=Q.QHBoxLayout(); bar.setSpacing(4); outer.addLayout(bar)
+        menu=self.menuBar()
+        file_menu=menu.addMenu('File'); file_menu.addAction('Open session',self.load); file_menu.addAction('Save session',self.save); file_menu.addAction('Export CSV',self.export); file_menu.addSeparator(); file_menu.addAction('Exit',self.close)
+        config=menu.addMenu('Config'); config.addAction('Refresh devices',self.refresh); config.addAction('Driver Manager',self.driver_dialog)
+        view=menu.addMenu('View'); view.addAction('Transfer Function',lambda:self.set_view('tf')); view.addAction('Spectrum',lambda:self.set_view('rta')); view.addAction('All plots',lambda:self.set_view('all')); view.addAction('Reset zoom',self.reset_zoom)
         brand=self.heading('SMART AUTOPHASE EQ'); bar.addWidget(brand); bar.addSpacing(10)
         self.views=Q.QButtonGroup(self); self.view_buttons={}
         for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
@@ -29,9 +35,10 @@ class Window(Q.QMainWindow):
         self.stop_btn=self.button(bar,'Stop',self.stop); self.stop_btn.setObjectName('stop'); self.stop_btn.setEnabled(False)
 
         split=Q.QSplitter(C.Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split,1)
-        left=Q.QFrame(); left.setObjectName('panel'); left.setMinimumWidth(150)
+        left=Q.QFrame(); left.setObjectName('panel'); left.setMinimumWidth(145)
         l=Q.QVBoxLayout(left); l.setContentsMargins(6,6,6,6); l.setSpacing(4)
-        l.addWidget(self.heading('DATA BAR'))
+        l.addWidget(self.heading('TRANSFER FUNCTION'))
+        l.addWidget(Q.QLabel('Session Data'))
         self.list=Q.QListWidget(); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
         hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
         self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
@@ -89,16 +96,29 @@ class Window(Q.QMainWindow):
                 header.addWidget(Q.QLabel('Smoothing'))
                 header.addWidget(smoothing)
                 self.smoothing[k] = smoothing
-            g=pg.PlotWidget(); g.setBackground('#0b1118'); g.setLogMode(x=True,y=False)
-            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.16)
+            g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
+            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.24)
             g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
             axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks])
             for axis_name in ('left','bottom'):
                 ax=g.getAxis(axis_name); ax.setPen(pg.mkPen('#666666')); ax.setTextPen(pg.mkPen('#c7c7c7'))
             g.getAxis('left').setWidth(54); g.getPlotItem().hideButtons()
+            g.setLabel('bottom','Frequency (Hz)'); g.getAxis('bottom').enableAutoSIPrefix(False)
             g.scene().sigMouseMoved.connect(lambda pos,key=k:self.read_cursor(key,pos))
             v.addWidget(g,1); self.graph_split.addWidget(pane); self.plots[k]=g; self.panes[k]=pane
         self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
+        impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
+        il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
+        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#000000'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.24); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
+        self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
+        self.graph_split.insertWidget(0,impulse_pane); self.impulse_pane=impulse_pane
+        mag=self.plots['mag'].getPlotItem(); mag.showAxis('right'); mag.getAxis('right').setLabel('Coherence (%)'); mag.getAxis('right').setWidth(54)
+        self.coh_view=pg.ViewBox(enableMenu=False,enableMouse=False); mag.scene().addItem(self.coh_view); mag.getAxis('right').linkToView(self.coh_view); self.coh_view.setXLink(mag.vb); self.coh_view.setYRange(0,100,padding=0); self.coh_view.disableAutoRange(); self.coh_overlay=pg.PlotDataItem(pen=pg.mkPen('#f04444',width=1.5),connect='finite'); self.coh_view.addItem(self.coh_overlay)
+        def sync_overlay():
+            self.coh_view.setGeometry(mag.vb.sceneBoundingRect()); self.coh_view.linkedViewChanged(mag.vb,self.coh_view.XAxis)
+        mag.vb.sigResized.connect(sync_overlay); sync_overlay()
+        for k in ('phase','coh','rta'):
+            self.plots[k].showAxis('right'); self.plots[k].getAxis('right').setWidth(54); self.plots[k].getAxis('right').setStyle(showValues=False)
         split.addWidget(center)
 
         right=Q.QFrame(); right.setObjectName('panel'); right.setMinimumWidth(255)
@@ -170,11 +190,11 @@ class Window(Q.QMainWindow):
         self.key=Q.QLineEdit(); self.key.setEchoMode(Q.QLineEdit.EchoMode.Password); self.key.setPlaceholderText('OpenAI API key (session only)'); a.addWidget(self.key)
         self.model=Q.QLineEdit('gpt-4.1-mini'); a.addWidget(Q.QLabel('Model')); a.addWidget(self.model); self.button(a,'Analyze selected system',self.ai_analysis); a.addStretch()
         s.addWidget(self.heading('RESULT / LOG')); self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(70); s.addWidget(self.report,1)
-        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([175,1040,285])
+        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([165,1080,255])
 
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
-        self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); footer.addWidget(self.status,1)
-        self.button(footer,'Reset zoom',self.reset_zoom)
+        self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
+        self.button(footer,'Capture',self.capture); self.button(footer,'Reset Avg',self.reset_average); self.button(footer,'Spectrum View',lambda:self.set_view('rta')); self.button(footer,'TF View',lambda:self.set_view('tf')); self.button(footer,'Reset zoom',self.reset_zoom)
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
         self.list.itemSelectionChanged.connect(self.clear_analysis)
@@ -187,9 +207,9 @@ class Window(Q.QMainWindow):
         self.plot_coherence.valueChanged.connect(self.redraw)
         self.show_low_coherence.toggled.connect(self.redraw)
         self.timer = C.QTimer(self)
-        self.timer.setTimerType(C.Qt.TimerType.PreciseTimer)
+        self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(16)
+        self.timer.start(50)
         self.refresh()
         self.redraw()
 
@@ -197,11 +217,12 @@ class Window(Q.QMainWindow):
         w=Q.QLabel(text); w.setObjectName('heading'); return w
 
     def set_view(self,mode):
-        visible={'tf':('phase','mag','coh'),'rta':('rta',),'all':('phase','mag','coh','rta')}[mode]
+        visible={'tf':('phase','mag'),'rta':('rta',),'all':('phase','mag','coh','rta')}[mode]
         self.visible_plots = visible
         for k,pane in self.panes.items(): pane.setVisible(k in visible)
         self.view_buttons[mode].setChecked(True)
-        self.graph_split.setSizes({'tf':[300,380,110,0],'rta':[0,0,0,800],'all':[220,280,100,220]}[mode])
+        self.impulse_pane.setVisible(mode!='rta')
+        self.graph_split.setSizes({'tf':[140,330,350,0,0],'rta':[0,0,0,0,800],'all':[120,220,240,90,180]}[mode])
         self.redraw()
 
     def reset_zoom(self):
@@ -209,6 +230,9 @@ class Window(Q.QMainWindow):
             g=self.plots[k]; g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
 
     def read_cursor(self,k,pos):
+        now=time.monotonic()
+        if now-self.last_cursor_at<.05: return
+        self.last_cursor_at=now
         g=self.plots[k]; vb=g.getViewBox()
         if not vb.sceneBoundingRect().contains(pos): return
         x=vb.mapSceneToView(pos).x()
@@ -255,16 +279,15 @@ class Window(Q.QMainWindow):
         b=Q.QPushButton(label); b.clicked.connect(fn); layout.addWidget(b); return b
     def err(self,e): Q.QMessageBox.warning(self,'Smart AutoPhase EQ',str(e))
     def refresh(self):
-        if self.engine: return
+        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
         self.device.clear()
         try:
-            # Reinitialize only when no active audio stream.
-            sd._terminate(); sd._initialize()
+            # Never terminate/reinitialize PortAudio during app use; restart app after hotplug if necessary.
             hosts=sd.query_hostapis(); devs=sd.query_devices(); rows=[]
             for i,d in enumerate(devs):
                 if d['max_input_channels']>=2:
-                    host=hosts[d['hostapi']]['name']; rows.append((0 if 'ASIO' in host.upper() else 1 if 'WASAPI' in host.upper() else 2,i,d,host))
-            for _,i,d,h in sorted(rows,key=lambda a:(a[0],a[1])): self.device.addItem(f"{h} | {d['name']} ({d['max_input_channels']} in)",(i,int(d['max_input_channels'])))
+                    host=hosts[d['hostapi']]['name']; rows.append((0 if 'WASAPI' in host.upper() else 2 if 'ASIO' in host.upper() else 1,i,d,host))
+            for _,i,d,h in sorted(rows,key=lambda a:(a[0],a[1])): self.device.addItem(f"{h} | {d['name']} ({d['max_input_channels']} in)",(i,int(d['max_input_channels']),int(d['max_output_channels']),h))
             if not getattr(self,'connected',False):
                 self.device.currentIndexChanged.connect(self.channels); self.connected=True
             self.channels()
@@ -272,8 +295,8 @@ class Window(Q.QMainWindow):
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
         outputs = 0
-        if d and self.device.currentText().upper().startswith('ASIO |'):
-            outputs = int(sd.query_devices(d[0])['max_output_channels'])
+        if d and len(d)>3 and 'ASIO' in d[3].upper():
+            outputs = d[2]
         self.noise_output.setMaximum(max(1, outputs))
         self.noise_output.setEnabled(outputs > 0)
         self.noise_arm.setEnabled(outputs > 0)
@@ -285,51 +308,82 @@ class Window(Q.QMainWindow):
         if self.engine is not None and self.noise_play.isEnabled():
             self.engine.noise_gain = 10 ** (self.noise_level.value() / 20) if playing else 0.
 
+    def sync_audio_buttons(self):
+        idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
+        for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(idle)
+        if idle: self.channels()
+        self.stop_btn.setEnabled(self.audio_state=='running')
+
     def start(self,demo):
-        if self.engine:return
+        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after or self.engine is not None: return
         if self.busy:return self.err('Wait for the current background operation to finish')
+        self.audio_state='starting'; self.sync_audio_buttons()
+        eng=None
         try:
-            if not demo and self.device.currentData() is None: raise ValueError('No 2-channel audio device. Connect interface and Refresh.')
+            d=self.device.currentData()
+            if not demo and d is None: raise ValueError('No 2-channel audio device')
             if not demo and self.ref.value()==self.mic.value(): raise ValueError('REF and MIC must differ')
+            if not demo and 'ASIO' in d[3].upper() and not self.asio_confirmed:
+                if Q.QMessageBox.question(self,'ASIO driver stability','ASIO runs native vendor drivers. If Windows has restarted during measurement, use WASAPI or Demo until the driver is checked. Continue with ASIO?')!=Q.QMessageBox.StandardButton.Yes: return
+                self.asio_confirmed=True
             self.confirm_pair.setChecked(False)
-            noise_output = self.noise_output.value() - 1 if not demo and self.noise_arm.isChecked() else None
-            eng = AudioEngine(int(self.fs.currentText()), int(self.n.currentText()))
-            eng.start(None if demo else self.device.currentData()[0], self.ref.value()-1,
-                      self.mic.value()-1, demo, noise_output=noise_output,
-                      noise_pair=self.noise_pair.isChecked())
-            self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.clear_eq()
+            noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() else None
+            eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
+            logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None)
+            eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked())
+            self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
             self.noise_play.setEnabled(noise_output is not None)
-            for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(False)
-            self.stop_btn.setEnabled(True); self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
-        except Exception as e: self.err(e)
+            self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
+        except Exception as e:
+            logging.exception('Audio start failed')
+            if eng is not None:
+                try: eng.stop()
+                except Exception: self.audio_fault=True; logging.exception('Failed startup cleanup')
+            self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
+            self.err(str(e)+(' — restart application before using audio again' if self.audio_fault else ''))
+        finally:
+            if self.audio_state=='starting': self.audio_state='idle'
+            self.sync_audio_buttons()
+
     def stop(self):
-        was_running=self.engine is not None
-        valid=was_running and self.engine.frames>=4 and not self.engine.clipping
-        if self.engine:
-            try: self.engine.stop()
-            except Exception as e: self.err(e)
-            self.engine=None
-        for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(True)
-        self.noise_play.setChecked(False)
-        self.noise_play.setEnabled(False)
-        self.channels()
-        self.stop_btn.setEnabled(False); self.status.setText('Stopped — last trace retained'); self.update_meters()
-        if was_running and not valid:
+        if self.audio_state!='running' or self.engine is None: return
+        self.audio_state='stopping'; self.sync_audio_buttons()
+        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error
+        self.noise_play.setChecked(False); self.noise_play.setEnabled(False)
+        try:
+            logging.info('Audio stop')
+            eng.stop()
+        except Exception as e:
+            self.audio_fault=True; valid=False; logging.exception('Audio shutdown failed')
+            self.report.setPlainText(str(e)+' — restart application before using audio again')
+        finally:
+            self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
+            self.status.setText('Audio fault — restart application' if self.audio_fault else 'Stopped — driver cooldown (3 s)')
+            self.update_meters(); self.sync_audio_buttons()
+        if not valid:
             self.live=None; self.last=None; self.clear_eq()
         if valid and self.live is not None and self.auto_review.isChecked() and not getattr(self,'closing',False): self.review_live()
-    def find(self):
-        if not self.engine: return self.err('Start measurement first')
-        self.engine.commands.put(('find',None))
+
+    def audio_command(self,kind,value=None):
+        if self.audio_state!='running' or not self.engine: return self.err('Start measurement first')
+        try: self.engine.commands.put_nowait((kind,value))
+        except queue.Full: self.status.setText('Measurement command busy')
+
+    def find(self): self.audio_command('find')
     def set_delay(self):
-        if not self.engine: return self.err('Start measurement first')
-        self.engine.commands.put(('delay',round(self.delay.value()*self.engine.fs/1000)))
+        if self.engine: self.audio_command('delay',round(self.delay.value()*self.engine.fs/1000))
+        else: self.err('Start measurement first')
+    def reset_average(self): self.audio_command('reset')
     def tick(self):
-        if self.engine:
+        now=time.monotonic()
+        if self.audio_state=='idle' and not self.audio_fault and self.restart_after and now>=self.restart_after:
+            self.restart_after=0.; self.sync_audio_buttons(); self.status.setText('Ready — stopped')
+        if self.audio_state=='running' and self.engine:
             e=self.engine
             try:
                 while True:
                     kind,value=e.results.get_nowait()
-                    if kind=='error': self.err(value)
+                    if kind=='error': logging.error('Audio: %s',value); self.report.setPlainText(str(value))
                     else:
                         lag,quality=value; self.delay.setValue(lag*1000/e.fs); self.live=None; self.last=None; self.clear_eq(); self.report.setPlainText(f'Delay: {self.delay.value():.3f} ms'+(f' | correlation {quality:.3f}' if quality is not None else ''))
             except queue.Empty: pass
@@ -339,10 +393,12 @@ class Window(Q.QMainWindow):
                     self.status.setText('Audio stream interrupted')
                     self.report.setPlainText(e.stream_error)
                 return
-            self.status.setText(f"{'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
-            self.update_meters(e.levels)
-            if e.latest is not self.last:
-                self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
+            if now-self.last_meter_at>=.15:
+                self.last_meter_at=now
+                self.status.setText(f"{'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
+                self.update_meters(e.levels)
+            if e.latest is not self.last and now-self.last_plot_at>=.10:
+                self.last_plot_at=now; self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
         try:
             while True:
                 callback,ok,result=self.jobs.get_nowait(); self.busy=False
@@ -423,6 +479,23 @@ class Window(Q.QMainWindow):
                 if key not in self.curves: self.curves[key]=self.plots[k].plot(pen=pg.mkPen('#ffffff',width=2,style=C.Qt.PenStyle.DashLine),connect='finite')
                 self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask])
         for key in set(self.curves)-desired: self.plots[key[1]].removeItem(self.curves.pop(key))
+        self.update_auxiliary(live_only)
+
+    def update_auxiliary(self,live_only=False):
+        t=self.focus_names[0] if self.focus_names else self.live
+        row=self.list.currentRow()
+        if t is None and 0<=row<len(self.traces): t=self.traces[row]
+        if t is None:
+            self.coh_overlay.setData([],[]); self.impulse_curve.setData([],[]); self.impulse_note.setText('No valid transfer function'); return
+        if 'mag' in self.visible_plots:
+            mask=(t.f>=20)&(t.f<=20000)&np.isfinite(t.coh)
+            self.coh_overlay.setData(np.log10(t.f[mask]),100*t.coh[mask])
+        now=time.monotonic()
+        if self.impulse_pane.isHidden() or (live_only and now-self.last_impulse_at<.5): return
+        self.last_impulse_at=now
+        ms,y=impulse_preview(t)
+        self.impulse_curve.setData(ms,y); self.impulse_curve.setPen(pg.mkPen(t.color,width=1))
+        self.impulse_note.setText(t.name+' | estimated band-limited TF, relative level' if len(ms) else 'Insufficient coherent data for impulse preview')
     def add_trace(self,t):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
@@ -602,18 +675,20 @@ class Window(Q.QMainWindow):
         labels=[f"{i+1}. {r['title']} | {r['hardware_id']}" for i,r in enumerate(rows)]; self.report.setPlainText('\n'.join(labels)); choice,ok=Q.QInputDialog.getItem(self,'Windows Update','Choose matching driver to download (not install)',labels,0,False)
         if ok:
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
-    def closeEvent(self,event):self.closing=True; self.stop(); event.accept()
+    def closeEvent(self,event):
+        if self.audio_state in ('starting','stopping'): event.ignore(); return
+        self.closing=True; self.timer.stop(); self.stop(); event.accept()
 
 STYLE = """
-QWidget { background:#242424; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }
-QFrame#panel { background:#191919; border:1px solid #464646; }
+QWidget { background:#202426; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }
+QFrame#panel { background:#1c2022; border:1px solid #464646; }
 QFrame#plotPanel { background:#000; border:1px solid #444; }
 QLabel { background:transparent; }
-QLabel#heading { background:#303030; color:#ddd; padding:4px 6px; font-size:11px; font-weight:bold; }
+QLabel#heading { background:#272d30; color:#ddd; padding:4px 6px; font-size:11px; font-weight:bold; }
 QLabel#muted { color:#aaa; font-size:11px; }
 QLabel#level { color:#a5e5a5; font-family:Consolas; font-size:11px; }
 QLabel#cursor { background:#101010; border:1px solid #444; color:#a5ef99; font-family:Consolas; font-size:15px; padding:5px; }
-QPushButton { background:#363636; border:1px solid #5b5b5b; border-radius:2px; padding:4px 7px; min-height:16px; }
+QPushButton { background:#454c50; border:1px solid #5b5b5b; border-radius:2px; padding:4px 7px; min-height:16px; }
 QPushButton:hover { background:#484848; }
 QPushButton:checked, QPushButton:pressed { background:#384c38; border-color:#8aa684; color:#d1f2c8; }
 QPushButton:disabled { background:#292929; color:#777; border-color:#393939; }
@@ -634,6 +709,14 @@ QToolTip { background:#242424; color:#eee; border:1px solid #777; }
 
 if __name__=='__main__':
     app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(STYLE)
+    app.setApplicationName('Smart AutoPhase EQ')
+    log_dir=Path(C.QStandardPaths.writableLocation(C.QStandardPaths.StandardLocation.AppLocalDataLocation)); log_dir.mkdir(parents=True,exist_ok=True)
+    from logging.handlers import RotatingFileHandler
+    logging.basicConfig(level=logging.INFO,handlers=[RotatingFileHandler(log_dir/'audio.log',maxBytes=1048576,backupCount=2,encoding='utf-8')],format='%(asctime)s %(levelname)s %(message)s')
+    crash_log=open(log_dir/'fault.log','a',encoding='utf-8'); faulthandler.enable(crash_log)
+    lock=C.QLockFile(str(log_dir/'instance.lock')); lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        Q.QMessageBox.warning(None,'Smart AutoPhase EQ','Another instance is already running. Close it first.'); sys.exit(2)
     w=Window()
     if '--smoke-test' in sys.argv:
         w.show()
