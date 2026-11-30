@@ -17,7 +17,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.5')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.6')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -768,6 +768,13 @@ class Window(Q.QMainWindow):
     def render_live_frame(self):
         if self.audio_state!='running' or self.held or not self.stable_display.isChecked(): return
         now=time.monotonic()
+        # Reduce visual workload if PortAudio reports new output underruns.
+        gaps=self.engine.output_gaps if self.engine else 0
+        previous=getattr(self,'render_gap_count',0)
+        if gaps>previous: self.render_backoff_until=now+5.
+        self.render_gap_count=gaps
+        interval=33 if now<getattr(self,'render_backoff_until',0.) else 16
+        if self.render_timer.interval()!=interval: self.render_timer.setInterval(interval)
         if self.render_transition.moving(now): self.render_transition.draw(now,self.curves)
 
     def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None, live_key=None):
