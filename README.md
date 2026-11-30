@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.6.7 — preview
+# Smart AutoPhase EQ v0.6.8 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.6.7-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.6.8-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -95,3 +95,7 @@ Reduce audio callback overhead, request 150 ms WASAPI duplex latency, skip settl
 
 ## v0.6.7
 Optimize steady-state pink noise rendering, request 250 ms WASAPI output latency, log callback timing and underrun diagnostics, add variable-block continuous generator regression test. Physical hardware verification still required.
+
+
+## v0.6.8 Auto Cross
+Guided 2-Way FULL/SUB and 3-Way LOW/MID/HIGH live captures with common delay, per-speaker fresh averaging, offline crossover candidates, pairwise alignment advice and cut-only PEQ previews. RCF model names are editable identification metadata, not verified manufacturer presets. Stop audio before analysis. No DSP control or AI network dependency. Pairwise three-way delays are not a joint solution. Verify all recommendations on actual hardware.
