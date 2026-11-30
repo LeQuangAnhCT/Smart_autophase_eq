@@ -11,6 +11,7 @@ from diagnostics import impulse_preview
 from display_processing import DisplayAverage, split_confidence, break_phase_wrap
 from spectrum_processing import spectrum_values, spectrum_history_row
 from ui_theme import style_plot, STYLE as MODERN_STYLE
+from language_ui import LanguageUI
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
@@ -33,6 +34,7 @@ class Window(Q.QMainWindow):
             b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
             b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
         bar.addStretch()
+        self.language_button=Q.QPushButton('VI / EN'); bar.addWidget(self.language_button)
         # Transport controls live in the right control strip.
 
         split=Q.QSplitter(C.Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split,1)
@@ -140,7 +142,7 @@ class Window(Q.QMainWindow):
             self.plots[k].showAxis('right'); self.plots[k].getAxis('right').setWidth(54); self.plots[k].getAxis('right').setStyle(showValues=False)
         split.addWidget(center)
 
-        right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(205); right.setMaximumWidth(285)
+        right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(265); right.setMaximumWidth(350)
         s=Q.QVBoxLayout(right); s.setContentsMargins(4,4,4,4); s.setSpacing(4)
         self.held=False; self.rms_max=None; self.track_at=0.; self.started_at=None; self.elapsed=0.
         self.modes=Q.QButtonGroup(self)
@@ -169,8 +171,8 @@ class Window(Q.QMainWindow):
         self.average.setToolTip('Exponential spectral average depth; changes reset averaging')
         self.average.currentTextChanged.connect(self.set_average_depth)
         transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
-        self.run_btn=self.button(transport,'▶',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setObjectName('transport')
-        self.stop_btn=self.button(transport,'■',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
+        self.run_btn=self.button(transport,'Start',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setObjectName('transport')
+        self.stop_btn=self.button(transport,'Stop',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
         self.hold_btn=self.button(transport,'Ⅱ',lambda:None); self.hold_btn.setCheckable(True); self.hold_btn.toggled.connect(self.set_hold); self.hold_btn.setToolTip('Hold display and mute internal generator; audio stream remains open'); self.hold_btn.setObjectName('transport'); self.hold_btn.setEnabled(False)
         tools=Q.QHBoxLayout(); tools.setSpacing(2); t.addLayout(tools)
         self.track_btn=self.button(tools,'Track',lambda:None); self.track_btn.setCheckable(True); self.track_btn.toggled.connect(self.set_track); self.track_btn.setEnabled(False); self.track_btn.setToolTip('Automatically track small, stable, high-correlation delay changes')
@@ -207,7 +209,7 @@ class Window(Q.QMainWindow):
         gline=Q.QHBoxLayout(); gline.setSpacing(3); gn.addLayout(gline)
         self.noise_type=Q.QComboBox(); self.noise_type.addItem('Pink Noise'); self.noise_type.setToolTip('Band-limited pink noise'); gline.addWidget(self.noise_type,1)
         self.noise_level=Q.QSpinBox(); self.noise_level.setRange(-65,-20); self.noise_level.setValue(-40); self.noise_level.setSuffix(' dB'); self.noise_level.setToolTip('Digital peak level (dBFS); limited to -20 dBFS'); self.noise_level.setMaximumWidth(76); gline.addWidget(self.noise_level)
-        self.noise_play=self.button(gline,'Off',lambda:None); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.toggled.connect(self.set_noise); self.noise_play.setEnabled(False); self.noise_play.setFixedWidth(34)
+        self.noise_play=self.button(gline,'Off',lambda:None); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.toggled.connect(self.set_noise); self.noise_play.setEnabled(False); self.noise_play.setMinimumWidth(44)
         self.noise_level.valueChanged.connect(lambda _:self.set_noise(self.noise_play.isChecked()))
         gout=Q.QHBoxLayout(); gout.setSpacing(3); gn.addLayout(gout); gout.addWidget(Q.QLabel('Output'))
         self.noise_output=Q.QSpinBox(); self.noise_output.setRange(1,2); self.noise_output.setValue(2); gout.addWidget(self.noise_output,1)
@@ -279,7 +281,7 @@ class Window(Q.QMainWindow):
         self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(150); ll.addWidget(self.report)
         self.button(dl,'Close',self.settings.hide)
         config.addSeparator(); config.addAction('Audio settings',lambda:self.open_settings(0)); config.addAction('EQ / Phase',lambda:self.open_settings(1)); config.addAction('System analysis',lambda:self.open_settings(2)); config.addAction('AI',lambda:self.open_settings(3)); config.addAction('Report',lambda:self.open_settings(4))
-        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([165,1100,235])
+        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([205,1040,300])
 
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
         self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
@@ -302,6 +304,7 @@ class Window(Q.QMainWindow):
         self.timer.setTimerType(C.Qt.TimerType.CoarseTimer)
         self.timer.timeout.connect(self.tick)
         self.timer.start(50)
+        self.language_ui=LanguageUI(self,self.language_button)
         self.refresh(force=True)
         self.redraw()
         self.sync_audio_buttons()
