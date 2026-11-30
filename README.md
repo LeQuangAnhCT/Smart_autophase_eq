@@ -13,7 +13,7 @@ Tải file `SmartAutoPhaseEQ-0.6.2-x64-Setup.exe` tại [GitHub Releases](https:
 6. Save/Open lưu trace NPZ; Export CSV xuất dữ liệu trace. Tên/màu trace có thể lưu (màu gán tự động). AI Analyze nhập API key và model hỗ trợ Chat Completions; xác nhận gửi dữ liệu đã lấy mẫu và tên trace tới OpenAI. Key chỉ trong RAM; phí API riêng. Không cần API để đo hoặc tối ưu cục bộ.
 
 ## Driver Manager
-Để phát pink noise từ ứng dụng, chọn thiết bị ASIO, bật **Enable ASIO pink noise**, chọn **Noise output** rồi bấm **Run**. Luồng bắt đầu ở trạng thái im lặng. Bấm **Pink Noise** để phát hoặc tắt. Mức mặc định là −40 dBFS peak. Hạ mức trên ampli hoặc loa trước khi bật và tăng dần theo nhu cầu. REF vẫn lấy tín hiệu từ ngõ vào đã chọn, nên cần định tuyến loopback hoặc nối line output vào line input phù hợp nếu muốn đo transfer function.
+Để phát pink noise từ ứng dụng, chọn thiết bị ASIO, bật **Enable ASIO pink noise**, chọn **Noise output** rồi bấm **Run**. Luồng bắt đầu ở trạng thái im lặng. Bấm **Pink Noise** để phát hoặc tắt. Mức mặc định là −10 dBFS peak. Hạ mức trên ampli hoặc loa trước khi bật và tăng dần theo nhu cầu. REF vẫn lấy tín hiệu từ ngõ vào đã chọn, nên cần định tuyến loopback hoặc nối line output vào line input phù hợp nếu muốn đo transfer function.
 
 Nếu nối **Output 1 → Input 1** làm tham chiếu và **Output 2 → loa**, chọn **Noise output 2** và bật **Also send to paired output (REF loopback)** trước khi bấm **Run**. Khi đó cả hai output nhận cùng tín hiệu.
 
@@ -79,7 +79,7 @@ RMS input meter (400 ms exponential power average), max RMS, 350 ms optional dis
 ## v0.6.3
 Spectrum RMS display with narrowband and 1, 1/3, 1/6, 1/12, 1/24 octave modes. Convert legacy Hann coherent-amplitude FFT bins into energy-normalized RMS power before summing. Spectrum display is uncalibrated dBFS, not SPL; synthetic saved traces do not represent real FFT spectra. Live spectrograph: 60 seconds, 0.5 s display samples, 384 log-frequency columns, fixed -100 to -20 dBFS RMS/bin range. Blank rows indicate no fresh frame. This is display history of the existing MIC spectrum, not a high-resolution IR spectrogram. Stored TF data and legacy CSV bin levels remain unchanged.
 
-Config wiring preset explicitly confirms IN 1 MIC / IN 2 REF / OUT 1 loopback / OUT 2 speaker; it resets the generator to -40 dBFS peak and does not start playback. Data bar includes show/hide all and selection actions.
+Config wiring preset explicitly confirms IN 1 MIC / IN 2 REF / OUT 1 loopback / OUT 2 speaker; it resets the generator to -10 dBFS peak and does not start playback. Data bar includes show/hide all and selection actions.
 
 ## v0.6.4 Clarity
 Display-only slider 0–100 (default 75). At minimum, only bins at or above Min. coherence are shown. At maximum, finite nonzero-coherence bins below that threshold appear dim in Phase and Magnitude. Missing/zero-coherence bins and phase wraps remain gaps. Frequency smoothing remains independent, with a denser log display grid. No change to raw TF, saved traces, EQ/phase analysis or RMS. Low-coherence cursor readings are labeled. Lowering the display mask does not make data more reliable.
