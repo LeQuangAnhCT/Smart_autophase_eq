@@ -27,6 +27,7 @@ class AudioEngine:
         self._state_lock = threading.RLock()
         self._state = 'new'
         self.noise_gain = 0.
+        self.generator_available=False; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=32); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
         if self.stop_event.is_set(): return
@@ -103,6 +104,7 @@ class AudioEngine:
                     gain = target
                     callback(indata, frames, time_info, status)
 
+                self.generator_available=True
                 self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
                                         extra_settings=(extra, output_settings), **settings)
             self.last_audio_block = time.monotonic()
@@ -127,6 +129,21 @@ class AudioEngine:
                             lag,q=self.dsp.find_delay(); self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
                         elif cmd=='delay': self.dsp.set_delay(arg); self.latest=None; self.frames=0; self.results.put(('delay',(arg,None)))
                         elif cmd=='reset': self.dsp.reset_average(); self.latest=None; self.frames=0
+                        elif cmd=='average':
+                            self.dsp.average_depth=max(1,min(32,int(arg))); self.dsp.reset_average(); self.latest=None; self.frames=0; self.results.put(('average',None))
+                        elif cmd=='track' and self.track_enabled and not self.clipping:
+                            try:
+                                lag,q=self.dsp.find_delay()
+                                if q<.65 or abs(lag-self.dsp.delay)>self.fs*.005:
+                                    self._track_candidate=None
+                                    self.results.put(('track_status','Track: low confidence or change >5 ms; use Find manually'))
+                                elif self._track_candidate is not None and abs(lag-self._track_candidate)<=2:
+                                    self._track_candidate=lag
+                                    if self.track_enabled and abs(lag-self.dsp.delay)>=3:
+                                        self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
+                                else: self._track_candidate=lag
+                            except ValueError as ex:
+                                self._track_candidate=None; self.results.put(('track_status',str(ex)))
                     except Exception as e: self.results.put(('error',str(e)))
             except queue.Empty: pass
             try: data=self.blocks.get(timeout=.05)
@@ -146,7 +163,9 @@ class AudioEngine:
                     except queue.Empty: break
                 continue
             self.levels=tuple(20*np.log10(np.maximum(np.sqrt(np.mean(data**2,axis=0)),1e-9)))
-            self.clipping=bool(np.max(abs(data))>=.999)
+            peak=np.max(np.abs(data),axis=0)
+            self.peaks=tuple(20*np.log10(np.maximum(peak,1e-9)))
+            self.clipping=bool(np.max(peak)>=.999)
             if self.clipping:
                 self.latest=None; self.frames=0; self.dsp.clear(); continue
             try:

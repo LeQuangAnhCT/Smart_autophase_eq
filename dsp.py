@@ -28,6 +28,7 @@ class Analyzer:
         self.delay=0
         self.window=np.hanning(n)
         self.f=np.fft.rfftfreq(n,1/fs)
+        self.average_depth=0  # legacy alpha until configured by the control strip
         self.reset_average()
     def reset_average(self):
         self.sxx=self.syy=self.sxy=None; self.frames=0
@@ -55,7 +56,7 @@ class Analyzer:
         else: x,y=a[-self.delay:-self.delay+self.n,0],a[:self.n,1]
         X=np.fft.rfft(x*self.window); Y=np.fft.rfft(y*self.window)
         xx=np.abs(X)**2; yy=np.abs(Y)**2; xy=Y*np.conj(X)
-        alpha=.18
+        alpha=1./self.average_depth if self.average_depth else .18
         if self.sxx is None: self.sxx,self.syy,self.sxy=xx,yy,xy
         else:
             self.sxx=(1-alpha)*self.sxx+alpha*xx; self.syy=(1-alpha)*self.syy+alpha*yy; self.sxy=(1-alpha)*self.sxy+alpha*xy

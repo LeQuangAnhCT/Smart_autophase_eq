@@ -13,7 +13,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.5.0')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.5.1')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
@@ -30,9 +30,7 @@ class Window(Q.QMainWindow):
             b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
             b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
         bar.addStretch()
-        self.run_btn=self.button(bar,'Run',lambda:self.start(False)); self.run_btn.setObjectName('run')
-        self.demo_btn=self.button(bar,'Demo',lambda:self.start(True))
-        self.stop_btn=self.button(bar,'Stop',self.stop); self.stop_btn.setObjectName('stop'); self.stop_btn.setEnabled(False)
+        # Transport controls live in the right control strip.
 
         split=Q.QSplitter(C.Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split,1)
         left=Q.QFrame(); left.setObjectName('panel'); left.setMinimumWidth(145)
@@ -121,17 +119,85 @@ class Window(Q.QMainWindow):
             self.plots[k].showAxis('right'); self.plots[k].getAxis('right').setWidth(54); self.plots[k].getAxis('right').setStyle(showValues=False)
         split.addWidget(center)
 
-        right=Q.QFrame(); right.setObjectName('panel'); right.setMinimumWidth(255)
-        s=Q.QVBoxLayout(right); s.setContentsMargins(6,6,6,6); s.setSpacing(5)
-        s.addWidget(self.heading('CONTROL BAR / LIVE'))
+        right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(205); right.setMaximumWidth(285)
+        s=Q.QVBoxLayout(right); s.setContentsMargins(4,4,4,4); s.setSpacing(4)
+        self.held=False; self.peak_max=None; self.track_at=0.; self.started_at=None; self.elapsed=0.
+        self.modes=Q.QButtonGroup(self)
+        mode=Q.QHBoxLayout(); mode.setSpacing(3); s.addLayout(mode)
+        self.real_mode=self.button(mode,'Real Time',lambda:self.set_view('tf'))
+        self.impulse_mode=self.button(mode,'Impulse',lambda:self.set_view('impulse'))
+        for w in (self.real_mode,self.impulse_mode):
+            w.setCheckable(True); w.setObjectName('modeButton'); self.modes.addButton(w)
+        spl=self.button(mode,'SPL',lambda:None); spl.setEnabled(False); spl.setToolTip('Calibrated SPL is not available in this version')
+
+        level_box=Q.QFrame(); level_box.setObjectName('stripMeter'); s.addWidget(level_box)
+        lv=Q.QVBoxLayout(level_box); lv.setContentsMargins(6,3,6,4); lv.setSpacing(2)
+        src=Q.QHBoxLayout(); src.addStretch(); self.meter_source=Q.QComboBox(); self.meter_source.addItems(['MIC','REF']); self.meter_source.setToolTip('Input sample peak, not acoustic SPL'); src.addWidget(self.meter_source); lv.addLayout(src)
+        meter_row=Q.QHBoxLayout(); lv.addLayout(meter_row)
+        self.peak_value=Q.QLabel('—'); self.peak_value.setObjectName('peakValue'); self.peak_value.setAlignment(C.Qt.AlignmentFlag.AlignCenter); meter_row.addWidget(self.peak_value,1)
+        unit=Q.QLabel('dBFS Peak'); meter_row.addWidget(unit)
+        mx=Q.QHBoxLayout(); mx.addStretch(); self.peak_label=Q.QLabel('Max —'); mx.addWidget(self.peak_label)
+        self.reset_peak=self.button(mx,'●',self.clear_peak); self.reset_peak.setObjectName('tinyButton'); self.reset_peak.setFixedWidth(19); self.reset_peak.setToolTip('Reset peak hold'); lv.addLayout(mx)
+        self.meter_source.currentIndexChanged.connect(self.clear_peak)
+
+        tf=Q.QFrame(); tf.setObjectName('stripGroup'); s.addWidget(tf,1)
+        t=Q.QVBoxLayout(tf); t.setContentsMargins(6,5,6,6); t.setSpacing(4)
+        t.addWidget(self.strip_title('Transfer Function'))
+        avg=Q.QHBoxLayout(); avg.addWidget(Q.QLabel('Averaging Depth:'),1)
+        self.average=Q.QComboBox(); self.average.addItems(['1','2','4','6','8','12','16','32']); self.average.setCurrentText('6'); avg.addWidget(self.average); t.addLayout(avg)
+        self.average.setToolTip('Exponential spectral average depth; changes reset averaging')
+        self.average.currentTextChanged.connect(self.set_average_depth)
+        transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
+        self.run_btn=self.button(transport,'▶',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setObjectName('transport')
+        self.stop_btn=self.button(transport,'■',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
+        self.hold_btn=self.button(transport,'Ⅱ',self.set_hold); self.hold_btn.setCheckable(True); self.hold_btn.setToolTip('Hold display and mute internal generator; audio stream remains open'); self.hold_btn.setObjectName('transport'); self.hold_btn.setEnabled(False)
+        tools=Q.QHBoxLayout(); tools.setSpacing(2); t.addLayout(tools)
+        self.track_btn=self.button(tools,'Track',self.set_track); self.track_btn.setCheckable(True); self.track_btn.setEnabled(False); self.track_btn.setToolTip('Automatically track small, stable, high-correlation delay changes')
+        self.button(tools,'Timer',self.show_timer); self.button(tools,'⚙',lambda:self.open_settings(0)).setToolTip('Audio configuration')
+
+        self.engine_card=Q.QFrame(); self.engine_card.setObjectName('engineCard'); t.addWidget(self.engine_card)
+        ec=Q.QVBoxLayout(self.engine_card); ec.setContentsMargins(5,4,5,4); ec.setSpacing(3)
+        er=Q.QHBoxLayout(); ec.addLayout(er); self.engine_led=Q.QLabel('●'); self.engine_led.setObjectName('engineLed'); er.addWidget(self.engine_led)
+        self.engine_name=Q.QLabel('TF 1'); er.addWidget(self.engine_name,1)
+        self.engine_play=self.button(er,'▶',lambda:self.start(False)); self.engine_play.setFixedWidth(28); self.engine_play.setToolTip('Start the configured TF engine')
         self.meters=[]; self.levels=[]
-        for name in ('REF','MIC'):
-            b=Q.QHBoxLayout(); s.addLayout(b); b.addWidget(Q.QLabel(name))
-            meter=Q.QProgressBar(); meter.setRange(0,600); meter.setTextVisible(False); meter.setFixedHeight(9); b.addWidget(meter,1); self.meters.append(meter)
-            label=Q.QLabel('— dBFS'); label.setObjectName('level'); label.setMinimumWidth(65); b.addWidget(label); self.levels.append(label)
-        tabs=Q.QTabWidget(); s.addWidget(tabs,2)
+        for name in ('R','M'):
+            r=Q.QHBoxLayout(); r.setSpacing(3); r.addWidget(Q.QLabel(name))
+            meter=Q.QProgressBar(); meter.setRange(0,600); meter.setTextVisible(False); meter.setFixedHeight(7); r.addWidget(meter,1); self.meters.append(meter)
+            label=Q.QLabel('—'); label.setObjectName('miniLevel'); label.setMinimumWidth(34); r.addWidget(label); self.levels.append(label); ec.addLayout(r)
+        drow=Q.QHBoxLayout(); drow.addWidget(Q.QLabel('Delay'),1)
+        self.delay=Q.QDoubleSpinBox(); self.delay.setRange(-500,500); self.delay.setDecimals(3); self.delay.setSuffix(' ms'); self.delay.setSingleStep(.1); self.delay.setMaximumWidth(105); drow.addWidget(self.delay); ec.addLayout(drow)
+        self.delay.editingFinished.connect(self.apply_delay_if_running)
+        dr=Q.QHBoxLayout(); dr.setSpacing(2); ec.addLayout(dr)
+        self.find_btn=self.button(dr,'Find',self.find); self.find_btn.setToolTip('Find measurement delay')
+        self.apply_btn=self.button(dr,'Set',self.set_delay); self.apply_btn.setToolTip('Apply measurement compensation')
+        self.minus_btn=self.button(dr,'−',lambda:self.adjust_delay(-.1)); self.plus_btn=self.button(dr,'+',lambda:self.adjust_delay(.1))
+        for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn): w.setEnabled(False)
+        self.button(t,'+ TF Engine',lambda:self.open_settings(0)).setToolTip('Configure the single supported TF engine; simultaneous engines are not yet supported')
+        self.demo_btn=self.button(t,'Demo',lambda:self.start(True)); self.demo_btn.setToolTip('Synthetic signal; does not open hardware')
+        t.addStretch()
+        self.timer_label=Q.QLabel('00:00'); self.timer_label.setObjectName('muted'); self.timer_label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); self.timer_label.hide(); t.addWidget(self.timer_label)
+
+        bottom_tools=Q.QHBoxLayout(); bottom_tools.setSpacing(2); s.addLayout(bottom_tools)
+        self.button(bottom_tools,'View',self.open_view_menu); self.button(bottom_tools,'Timer',self.show_timer)
+        self.button(s,'Analysis / Report',lambda:self.open_settings(4))
+        gen=Q.QFrame(); gen.setObjectName('stripGroup'); s.addWidget(gen)
+        gn=Q.QVBoxLayout(gen); gn.setContentsMargins(5,4,5,5); gn.setSpacing(3); gn.addWidget(self.strip_title('Signal Generator'))
+        gline=Q.QHBoxLayout(); gline.setSpacing(3); gn.addLayout(gline)
+        self.noise_type=Q.QComboBox(); self.noise_type.addItem('Pink Noise'); self.noise_type.setToolTip('Band-limited pink noise'); gline.addWidget(self.noise_type,1)
+        self.noise_level=Q.QSpinBox(); self.noise_level.setRange(-65,-20); self.noise_level.setValue(-40); self.noise_level.setSuffix(' dB'); self.noise_level.setToolTip('Digital peak level (dBFS); limited to -20 dBFS'); self.noise_level.setMaximumWidth(76); gline.addWidget(self.noise_level)
+        self.noise_play=self.button(gline,'Off',self.set_noise); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.setEnabled(False); self.noise_play.setFixedWidth(34)
+        self.noise_level.valueChanged.connect(lambda _:self.set_noise(self.noise_play.isChecked()))
+        gout=Q.QHBoxLayout(); gout.setSpacing(3); gn.addLayout(gout); gout.addWidget(Q.QLabel('Output'))
+        self.noise_output=Q.QSpinBox(); self.noise_output.setMinimum(1); gout.addWidget(self.noise_output,1)
+        self.button(gout,'−',lambda:self.noise_level.stepDown()).setToolTip('Reduce generator level by 1 dB')
+        self.button(gout,'+',lambda:self.noise_level.stepUp()).setToolTip('Increase generator level by 1 dB')
+        self.generator_note=Q.QLabel('ASIO only · arm in Config'); self.generator_note.setObjectName('muted'); gn.addWidget(self.generator_note)
+
+        self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(570,560)
+        dl=Q.QVBoxLayout(self.settings); tabs=Q.QTabWidget(); self.settings_tabs=tabs; dl.addWidget(tabs)
         measure=Q.QWidget(); tabs.addTab(measure,'Measure')
-        m=Q.QVBoxLayout(measure); m.setContentsMargins(6,6,6,6); m.setSpacing(4)
+        m=Q.QVBoxLayout(measure); m.setContentsMargins(10,10,10,10); m.setSpacing(7)
         m.addWidget(self.heading('INPUT DEVICE'))
         self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
         self.refresh_btn=self.button(m,'Refresh devices',self.refresh)
@@ -140,29 +206,11 @@ class Window(Q.QMainWindow):
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
         form=Q.QFormLayout(); m.addLayout(form)
         for label,w in [('Reference',self.ref),('Measurement',self.mic)]: form.addRow(label,w)
-        self.controls=[self.device,self.ref,self.mic,self.fs,self.n]
-        self.noise_arm = Q.QCheckBox('Enable ASIO pink noise')
-        m.addWidget(self.noise_arm)
-        self.noise_pair = Q.QCheckBox('Also send to paired output (REF loopback)')
-        m.addWidget(self.noise_pair)
-        self.noise_output = Q.QSpinBox()
-        self.noise_output.setMinimum(1)
-        form.addRow('Noise output', self.noise_output)
-        self.noise_level = Q.QSpinBox()
-        self.noise_level.setRange(-65, -20)
-        self.noise_level.setValue(-40)
-        self.noise_level.setSuffix(' dBFS peak')
-        form.addRow('Noise level', self.noise_level)
-        self.noise_play = self.button(m, 'Pink Noise', self.set_noise)
-        self.noise_play.setCheckable(True)
-        self.noise_play.setEnabled(False)
-        self.noise_level.valueChanged.connect(lambda _: self.set_noise(self.noise_play.isChecked()))
-        self.controls.extend((self.noise_arm, self.noise_output, self.noise_pair))
-        m.addWidget(self.heading('MEASUREMENT DELAY'))
-        self.delay=Q.QDoubleSpinBox(); self.delay.setRange(-500,500); self.delay.setDecimals(3); self.delay.setSuffix(' ms'); m.addWidget(self.delay)
-        b=Q.QHBoxLayout(); m.addLayout(b); self.button(b,'Find Delay',self.find); self.button(b,'Set delay',self.set_delay)
+        self.noise_arm=Q.QCheckBox('Enable ASIO pink noise'); m.addWidget(self.noise_arm)
+        self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
+        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair]
+        m.addWidget(Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'))
         self.button(m,'Driver Manager',self.driver_dialog); m.addStretch()
-
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
         e=Q.QVBoxLayout(eq); e.setContentsMargins(6,6,6,6); e.setSpacing(5); e.addWidget(self.heading('TARGET / CROSSOVER'))
         form=Q.QFormLayout(); e.addLayout(form)
@@ -191,8 +239,11 @@ class Window(Q.QMainWindow):
         a=Q.QVBoxLayout(ai_tab); a.setContentsMargins(6,6,6,6); a.addWidget(self.heading('AI ANALYSIS'))
         self.key=Q.QLineEdit(); self.key.setEchoMode(Q.QLineEdit.EchoMode.Password); self.key.setPlaceholderText('OpenAI API key (session only)'); a.addWidget(self.key)
         self.model=Q.QLineEdit('gpt-4.1-mini'); a.addWidget(Q.QLabel('Model')); a.addWidget(self.model); self.button(a,'Analyze selected system',self.ai_analysis); a.addStretch()
-        s.addWidget(self.heading('RESULT / LOG')); self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(70); s.addWidget(self.report,1)
-        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([165,1080,255])
+        log=Q.QWidget(); tabs.addTab(log,'Report'); ll=Q.QVBoxLayout(log)
+        self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(150); ll.addWidget(self.report)
+        self.button(dl,'Close',self.settings.hide)
+        config.addSeparator(); config.addAction('Audio settings',lambda:self.open_settings(0)); config.addAction('EQ / Phase',lambda:self.open_settings(1)); config.addAction('System analysis',lambda:self.open_settings(2)); config.addAction('AI',lambda:self.open_settings(3)); config.addAction('Report',lambda:self.open_settings(4))
+        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([165,1100,235])
 
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
         self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
@@ -214,17 +265,69 @@ class Window(Q.QMainWindow):
         self.timer.start(50)
         self.refresh()
         self.redraw()
+        self.sync_audio_buttons()
 
     def heading(self,text):
         w=Q.QLabel(text); w.setObjectName('heading'); return w
 
+    def strip_title(self,text):
+        label=Q.QLabel(text); label.setObjectName('stripTitle'); label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); return label
+
+    def open_settings(self,index):
+        self.settings_tabs.setCurrentIndex(index); self.settings.show(); self.settings.raise_(); self.settings.activateWindow()
+
+    def open_view_menu(self):
+        menu=Q.QMenu(self)
+        for label,mode in [('Transfer Function','tf'),('Impulse','impulse'),('Spectrum','rta'),('All plots','all')]:
+            menu.addAction(label,lambda checked=False,m=mode:self.set_view(m))
+        menu.addAction('Reset zoom',self.reset_zoom); menu.exec(self.cursor.mapToGlobal(self.cursor.rect().bottomLeft()))
+
+    def show_timer(self):
+        self.timer_label.setVisible(self.timer_label.isHidden())
+
+    def clear_peak(self,*_):
+        self.peak_max=None
+        self.peak_label.setText('Max —'); self.peak_value.setText('—')
+
+    def set_average_depth(self,text):
+        if self.engine and self.audio_state=='running':
+            self.audio_command('average',int(text))
+
+    def set_hold(self,held):
+        self.held=bool(held) and self.audio_state=='running'
+        if self.held:
+            self.noise_play.setChecked(False); self.set_noise(False)
+            self.track_btn.setChecked(False)
+            self.status.setText('HOLD — display frozen; generator muted')
+        else:
+            self.last=None
+        self.hold_btn.setText('▶' if self.held else 'Ⅱ')
+        self.sync_audio_buttons()
+
+    def set_track(self,checked):
+        self.track_at=0.
+        if self.engine:
+            self.engine.track_enabled=bool(checked) and not self.held
+
+    def apply_delay_if_running(self):
+        if self.audio_state=='running': self.set_delay()
+
+    def adjust_delay(self,step):
+        if self.audio_state!='running': return
+        self.delay.setValue(self.delay.value()+step); self.set_delay()
+
     def set_view(self,mode):
-        visible={'tf':('phase','mag'),'rta':('rta',),'all':('phase','mag','coh','rta')}[mode]
-        self.visible_plots = visible
+        visible={'tf':('phase','mag'),'rta':('rta',),'all':('phase','mag','coh','rta'),'impulse':()}[mode]
+        self.visible_plots=visible
         for k,pane in self.panes.items(): pane.setVisible(k in visible)
-        self.view_buttons[mode].setChecked(True)
+        self.views.setExclusive(False)
+        for k,button in self.view_buttons.items(): button.setChecked(k==mode)
+        self.views.setExclusive(True)
+        self.modes.setExclusive(False)
+        self.real_mode.setChecked(mode!='impulse'); self.impulse_mode.setChecked(mode=='impulse')
+        self.modes.setExclusive(True)
         self.impulse_pane.setVisible(mode!='rta')
-        self.graph_split.setSizes({'tf':[140,330,350,0,0],'rta':[0,0,0,0,800],'all':[120,220,240,90,180]}[mode])
+        self.graph_split.setSizes({'tf':[140,330,350,0,0],'rta':[0,0,0,0,800],'all':[120,220,240,90,180],'impulse':[800,0,0,0,0]}[mode])
         self.redraw()
 
     def reset_zoom(self):
@@ -270,12 +373,19 @@ class Window(Q.QMainWindow):
         phase = plot_value('phase', '°', 1) or '— °'
         self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
-    def update_meters(self,levels=None):
+    def update_meters(self,levels=None,peaks=None):
         for i,meter in enumerate(self.meters):
             value=float(levels[i]) if levels is not None else float('-inf')
             finite=np.isfinite(value)
             meter.setValue(int(np.clip((value+60)*10,0,600)) if finite else 0)
-            self.levels[i].setText(f'{value:.1f} dBFS' if finite else '— dBFS')
+            self.levels[i].setText(f'{value:.0f}' if finite else '—')
+        if peaks is None:
+            self.peak_value.setText('—'); return
+        value=float(peaks[1 if self.meter_source.currentText()=='MIC' else 0])
+        if np.isfinite(value):
+            self.peak_max=value if self.peak_max is None else max(self.peak_max,value)
+            self.peak_value.setText(f'{value:.1f}'); self.peak_label.setText(f'Max {self.peak_max:.1f}')
+        else: self.peak_value.setText('—')
 
     def button(self,layout,label,fn):
         b=Q.QPushButton(label); b.clicked.connect(fn); layout.addWidget(b); return b
@@ -307,16 +417,26 @@ class Window(Q.QMainWindow):
         self.noise_pair.setEnabled(outputs > 1)
         if not outputs:
             self.noise_arm.setChecked(False)
+        self.generator_note.setText('ASIO · arm in Config' if outputs else 'ASIO output unavailable')
 
     def set_noise(self, playing):
-        if self.engine is not None and self.noise_play.isEnabled():
-            self.engine.noise_gain = 10 ** (self.noise_level.value() / 20) if playing else 0.
+        playing=bool(playing) and self.audio_state=='running' and not self.held and self.noise_play.isEnabled()
+        self.noise_play.setText('On' if playing else 'Off')
+        if self.engine is not None:
+            self.engine.noise_gain=10**(self.noise_level.value()/20) if playing else 0.
 
     def sync_audio_buttons(self):
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
         for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(idle)
         if idle: self.channels()
-        self.stop_btn.setEnabled(self.audio_state=='running')
+        running=self.audio_state=='running'
+        self.stop_btn.setEnabled(running); self.engine_play.setEnabled(idle)
+        self.hold_btn.setEnabled(running); self.track_btn.setEnabled(running and not self.held)
+        self.average.setEnabled(not self.held and self.audio_state in ('idle','running'))
+        for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn,self.delay): w.setEnabled(running and not self.held)
+        self.noise_play.setEnabled(running and not self.held and self.engine is not None and getattr(self.engine,'generator_available',False))
+        self.engine_led.setStyleSheet('color:'+('#36d13c' if running and not self.held else '#d8b04b' if self.held else '#686f73'))
+        self.engine_name.setText('TF 1 · DEMO' if running and getattr(self,'demo',False) else 'TF 1 · HOLD' if self.held else 'TF 1')
 
     def start(self,demo):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after or self.engine is not None: return
@@ -333,6 +453,7 @@ class Window(Q.QMainWindow):
             self.confirm_pair.setChecked(False)
             noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
+            eng.dsp.average_depth=int(self.average.currentText()); self.clear_peak(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
             logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None)
             eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked())
             self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
@@ -352,7 +473,9 @@ class Window(Q.QMainWindow):
     def stop(self):
         if self.audio_state!='running' or self.engine is None: return
         self.audio_state='stopping'; self.sync_audio_buttons()
-        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error
+        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error and not self.held
+        self.held=False; self.hold_btn.setChecked(False); self.hold_btn.setText('Ⅱ'); self.track_btn.setChecked(False); eng.track_enabled=False
+        self.elapsed=time.monotonic()-self.started_at if self.started_at is not None else 0.; self.started_at=None
         self.noise_play.setChecked(False); self.noise_play.setEnabled(False)
         try:
             logging.info('Audio stop')
@@ -370,6 +493,7 @@ class Window(Q.QMainWindow):
 
     def audio_command(self,kind,value=None):
         if self.audio_state!='running' or not self.engine: return self.err('Start measurement first')
+        if self.held: return
         try: self.engine.commands.put_nowait((kind,value))
         except queue.Full: self.status.setText('Measurement command busy')
 
@@ -380,6 +504,8 @@ class Window(Q.QMainWindow):
     def reset_average(self): self.audio_command('reset')
     def tick(self):
         now=time.monotonic()
+        seconds=int(now-self.started_at if self.started_at is not None else self.elapsed)
+        if not self.timer_label.isHidden(): self.timer_label.setText(f'{seconds//60:02d}:{seconds%60:02d}')
         if self.audio_state=='idle' and not self.audio_fault and self.restart_after and now>=self.restart_after:
             self.restart_after=0.; self.sync_audio_buttons(); self.status.setText('Ready — stopped')
         if self.audio_state=='running' and self.engine:
@@ -388,6 +514,8 @@ class Window(Q.QMainWindow):
                 while True:
                     kind,value=e.results.get_nowait()
                     if kind=='error': logging.error('Audio: %s',value); self.report.setPlainText(str(value))
+                    elif kind=='track_status': self.track_btn.setToolTip(str(value))
+                    elif kind=='average': self.last=None; self.live=None; self.clear_eq()
                     else:
                         lag,quality=value; self.delay.setValue(lag*1000/e.fs); self.live=None; self.last=None; self.clear_eq(); self.report.setPlainText(f'Delay: {self.delay.value():.3f} ms'+(f' | correlation {quality:.3f}' if quality is not None else ''))
             except queue.Empty: pass
@@ -397,11 +525,15 @@ class Window(Q.QMainWindow):
                     self.status.setText('Audio stream interrupted')
                     self.report.setPlainText(e.stream_error)
                 return
+            if self.track_btn.isChecked() and not self.held and not e.clipping and now-self.track_at>=2.5:
+                self.track_at=now
+                try: e.commands.put_nowait(('track',None))
+                except queue.Full: pass
             if now-self.last_meter_at>=.15:
                 self.last_meter_at=now
-                self.status.setText(f"{'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
-                self.update_meters(e.levels)
-            if e.latest is not self.last and now-self.last_plot_at>=.10:
+                self.status.setText(f"{'HOLD' if self.held else 'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
+                self.update_meters(e.levels,e.peaks)
+            if not self.held and e.latest is not self.last and now-self.last_plot_at>=.10:
                 self.last_plot_at=now; self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
         try:
             while True:
@@ -503,6 +635,7 @@ class Window(Q.QMainWindow):
     def add_trace(self,t):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
+        if self.held: return self.err('Resume live measurement before capture')
         if self.live is None or (self.engine and (self.engine.frames<4 or self.engine.clipping)): return self.err('Wait for valid, unclipped measurement (4+ FFT frames)')
         if len(self.traces)>=200:return self.err('200 trace limit')
         name,ok=Q.QInputDialog.getText(self,'Capture','Name',text=f"{'DEMO ' if getattr(self,'demo',False) else ''}{self.role.currentText()} {len(self.traces)+1}")
@@ -681,7 +814,7 @@ class Window(Q.QMainWindow):
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
     def closeEvent(self,event):
         if self.audio_state in ('starting','stopping'): event.ignore(); return
-        self.closing=True; self.timer.stop(); self.stop(); event.accept()
+        self.closing=True; self.timer.stop(); self.stop(); self.settings.hide(); event.accept()
 
 STYLE = """
 QWidget { background:#202426; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }
@@ -709,6 +842,22 @@ QProgressBar::chunk { background:#6dbb51; }
 QSplitter::handle { background:#353535; }
 QSplitter::handle:hover { background:#696969; }
 QToolTip { background:#242424; color:#eee; border:1px solid #777; }
+QFrame#controlStrip { background:#1c2022; border:1px solid #586168; }
+QFrame#stripGroup { background:#1c2022; border:1px solid #657078; border-radius:5px; }
+QFrame#stripMeter { background:#090b0c; border:1px solid #657078; border-radius:5px; }
+QFrame#engineCard { background:#444c4f; border:1px solid #47a33c; border-radius:3px; }
+QLabel#stripTitle { color:#f2f2f2; border-bottom:1px solid #485156; padding:4px; font-size:12px; }
+QLabel#peakValue { color:#fff; font-size:26px; font-weight:bold; }
+QLabel#miniLevel { font-size:10px; color:#c9d0d1; }
+QLabel#engineLed { font-size:18px; color:#666; }
+QFrame#controlStrip QPushButton { background:#626b70; border:1px solid #424b50; padding:2px 4px; min-height:17px; font-size:11px; }
+QFrame#controlStrip QPushButton:checked { background:#889397; color:#fff; border-color:#a2adb1; }
+QFrame#controlStrip QPushButton:disabled { background:#343b3e; color:#858c8f; }
+QFrame#controlStrip QPushButton#noiseToggle:checked { background:#d92636; border-color:#f04b57; color:#fff; }
+QFrame#controlStrip QComboBox, QFrame#controlStrip QSpinBox, QFrame#controlStrip QDoubleSpinBox { background:#c0c7c9; color:#151819; padding:1px 3px; font-size:11px; border:1px solid #727b80; }
+QFrame#controlStrip QComboBox:disabled, QFrame#controlStrip QSpinBox:disabled, QFrame#controlStrip QDoubleSpinBox:disabled { background:#454c50; color:#b0b6b9; }
+QFrame#controlStrip QProgressBar { background:#090b0c; border:1px solid #727b80; }
+QFrame#controlStrip QProgressBar::chunk { background:#40ba35; }
 """
 
 if __name__=='__main__':

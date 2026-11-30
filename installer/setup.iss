@@ -1,5 +1,5 @@
 #define AppName "Smart AutoPhase EQ"
-#define AppVersion "0.5.0"
+#define AppVersion "0.5.1"
 #define AppPublisher "Smart AutoPhase EQ"
 #define AppExe "SmartAutoPhaseEQ.exe"
 
@@ -17,12 +17,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\installer-output
-OutputBaseFilename=SmartAutoPhaseEQ-0.5.0-x64-Setup
+OutputBaseFilename=SmartAutoPhaseEQ-0.5.1-x64-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExe}
-VersionInfoVersion=0.5.0.0
+VersionInfoVersion=0.5.1.0
 VersionInfoDescription=Smart AutoPhase EQ Windows Setup
 CloseApplications=yes
 
