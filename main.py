@@ -150,9 +150,9 @@ class Window(Q.QMainWindow):
         transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
         self.run_btn=self.button(transport,'▶',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setObjectName('transport')
         self.stop_btn=self.button(transport,'■',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
-        self.hold_btn=self.button(transport,'Ⅱ',self.set_hold); self.hold_btn.setCheckable(True); self.hold_btn.setToolTip('Hold display and mute internal generator; audio stream remains open'); self.hold_btn.setObjectName('transport'); self.hold_btn.setEnabled(False)
+        self.hold_btn=self.button(transport,'Ⅱ',lambda:None); self.hold_btn.setCheckable(True); self.hold_btn.toggled.connect(self.set_hold); self.hold_btn.setToolTip('Hold display and mute internal generator; audio stream remains open'); self.hold_btn.setObjectName('transport'); self.hold_btn.setEnabled(False)
         tools=Q.QHBoxLayout(); tools.setSpacing(2); t.addLayout(tools)
-        self.track_btn=self.button(tools,'Track',self.set_track); self.track_btn.setCheckable(True); self.track_btn.setEnabled(False); self.track_btn.setToolTip('Automatically track small, stable, high-correlation delay changes')
+        self.track_btn=self.button(tools,'Track',lambda:None); self.track_btn.setCheckable(True); self.track_btn.toggled.connect(self.set_track); self.track_btn.setEnabled(False); self.track_btn.setToolTip('Automatically track small, stable, high-correlation delay changes')
         self.button(tools,'Timer',self.show_timer); self.button(tools,'⚙',lambda:self.open_settings(0)).setToolTip('Audio configuration')
 
         self.engine_card=Q.QFrame(); self.engine_card.setObjectName('engineCard'); t.addWidget(self.engine_card)
@@ -186,7 +186,7 @@ class Window(Q.QMainWindow):
         gline=Q.QHBoxLayout(); gline.setSpacing(3); gn.addLayout(gline)
         self.noise_type=Q.QComboBox(); self.noise_type.addItem('Pink Noise'); self.noise_type.setToolTip('Band-limited pink noise'); gline.addWidget(self.noise_type,1)
         self.noise_level=Q.QSpinBox(); self.noise_level.setRange(-65,-20); self.noise_level.setValue(-40); self.noise_level.setSuffix(' dB'); self.noise_level.setToolTip('Digital peak level (dBFS); limited to -20 dBFS'); self.noise_level.setMaximumWidth(76); gline.addWidget(self.noise_level)
-        self.noise_play=self.button(gline,'Off',self.set_noise); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.setEnabled(False); self.noise_play.setFixedWidth(34)
+        self.noise_play=self.button(gline,'Off',lambda:None); self.noise_play.setObjectName('noiseToggle'); self.noise_play.setCheckable(True); self.noise_play.toggled.connect(self.set_noise); self.noise_play.setEnabled(False); self.noise_play.setFixedWidth(34)
         self.noise_level.valueChanged.connect(lambda _:self.set_noise(self.noise_play.isChecked()))
         gout=Q.QHBoxLayout(); gout.setSpacing(3); gn.addLayout(gout); gout.addWidget(Q.QLabel('Output'))
         self.noise_output=Q.QSpinBox(); self.noise_output.setMinimum(1); gout.addWidget(self.noise_output,1)
@@ -209,7 +209,7 @@ class Window(Q.QMainWindow):
         self.noise_arm=Q.QCheckBox('Enable ASIO pink noise'); m.addWidget(self.noise_arm)
         self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
         self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair]
-        m.addWidget(Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'))
+        routing_note=Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'); routing_note.setWordWrap(True); m.addWidget(routing_note)
         self.button(m,'Driver Manager',self.driver_dialog); m.addStretch()
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
         e=Q.QVBoxLayout(eq); e.setContentsMargins(6,6,6,6); e.setSpacing(5); e.addWidget(self.heading('TARGET / CROSSOVER'))
@@ -308,9 +308,10 @@ class Window(Q.QMainWindow):
         self.track_at=0.
         if self.engine:
             self.engine.track_enabled=bool(checked) and not self.held
+            self.engine._track_candidate=None
 
     def apply_delay_if_running(self):
-        if self.audio_state=='running': self.set_delay()
+        if self.audio_state=='running' and self.engine is not None and abs(self.delay.value()*self.engine.fs/1000-self.engine.dsp.delay)>=.5: self.set_delay()
 
     def adjust_delay(self,step):
         if self.audio_state!='running': return
@@ -436,7 +437,7 @@ class Window(Q.QMainWindow):
         for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn,self.delay): w.setEnabled(running and not self.held)
         self.noise_play.setEnabled(running and not self.held and self.engine is not None and getattr(self.engine,'generator_available',False))
         self.engine_led.setStyleSheet('color:'+('#36d13c' if running and not self.held else '#d8b04b' if self.held else '#686f73'))
-        self.engine_name.setText('TF 1 · DEMO' if running and getattr(self,'demo',False) else 'TF 1 · HOLD' if self.held else 'TF 1')
+        self.engine_name.setText('TF 1 · HOLD' if self.held else 'TF 1 · DEMO' if running and getattr(self,'demo',False) else 'TF 1')
 
     def start(self,demo):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after or self.engine is not None: return
