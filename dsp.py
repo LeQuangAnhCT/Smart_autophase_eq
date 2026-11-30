@@ -109,9 +109,47 @@ def estimate_delay(x,y,fs,max_ms=500):
     px=np.r_[0,np.cumsum(x*x)]; py=np.r_[0,np.cumsum(y*y)]
     ax=np.maximum(-lags,0); ay=np.maximum(lags,0); length=n-np.abs(lags)
     c=c/np.sqrt(np.maximum((px[ax+length]-px[ax])*(py[ay+length]-py[ay]),1e-30))
-    i=int(np.argmax(np.abs(c))); quality=float(abs(c[i])); lag=int(lags[i])
-    if quality<.12 or abs(lag)==maxlag: raise ValueError(f'Unreliable delay (correlation {quality:.2f}); use broadband noise / check routing')
+    # Keep raw correlation as a signal-quality guard, but pink noise and
+    # strong low-frequency reflections can bias its maximum by milliseconds.
+    raw_i=int(np.argmax(np.abs(c))); raw_quality=float(abs(c[raw_i]))
+    if raw_quality<.12 or abs(lags[raw_i])==maxlag:
+        raise ValueError(f'Unreliable delay (correlation {raw_quality:.2f}); use broadband noise / check routing')
+    # Estimate a regularized transfer impulse using overlapping Welch blocks.
+    # The reference spectrum is divided out rather than letting LF pink-noise
+    # energy dominate. Coherence weights suppress noise-only frequency bins.
+    size=min(16384,2**int(np.floor(np.log2(len(x)//3))))
+    f,xx=signal.welch(x,fs=fs,nperseg=size,noverlap=size//2)
+    _,yy=signal.welch(y,fs=fs,nperseg=size,noverlap=size//2)
+    _,xy=signal.csd(x,y,fs=fs,nperseg=size,noverlap=size//2)
+    coh=np.clip(abs(xy)**2/np.maximum(xx*yy,1e-30),0,1)
+    usable=(f>=120)&(f<=min(12000,fs*.42))&(coh>=.6)&(xx>max(xx)*1e-7)&(yy>max(yy)*1e-7)
+    # Narrow-band sub measurements and long delays cannot always be resolved
+    # with this estimator. Fall back to the raw peak in those cases.
+    if usable.sum()<24 or np.count_nonzero(usable&(f>=1000))<12 or abs(lags[raw_i])>=size//4:
+        return int(lags[raw_i]),raw_quality
+    h=np.divide(xy,xx,out=np.zeros_like(xy),where=usable)
+    # Moderate whitening of the measured response preserves direct-arrival
+    # timing while reducing domination by resonances.
+    magnitude=abs(h); scale=np.median(magnitude[usable])
+    h=np.where(usable,h/np.sqrt(np.maximum(magnitude,scale*.05))*coh**2,0)
+    ir=np.fft.fftshift(np.fft.irfft(h,n=size))
+    ilags=np.arange(size)-size//2
+    envelope=abs(ir)
+    # Search locally around the plausible raw arrival, not arbitrary noise.
+    search=(abs(ilags-lags[raw_i])<=round(.020*fs))&(abs(ilags)<=maxlag)
+    peak=float(np.max(envelope[search]))
+    noise=float(np.median(envelope))+1e-15
+    if peak<12*noise:return int(lags[raw_i]),raw_quality
+    peaks=signal.find_peaks(envelope,distance=max(1,round(.0002*fs)))[0]
+    strong=peaks[search[peaks]&(envelope[peaks]>=max(.45*peak,12*noise))]
+    if not len(strong):return int(lags[raw_i]),raw_quality
+    # An earlier substantial arrival is preferred to a later echo. This is
+    # a heuristic, not a guarantee of identifying the physical direct sound.
+    selected=int(strong[0]); lag=int(ilags[selected])
+    quality=float(abs(c[np.argmin(abs(lags-lag))]))
+    if quality<.12:return int(lags[raw_i]),raw_quality
     return lag,quality
+
 
 def peq_response(f,fs,fc,gain,q):
     A=10**(gain/40); w=2*np.pi*fc/fs; alpha=np.sin(w)/(2*q); c=np.cos(w)
