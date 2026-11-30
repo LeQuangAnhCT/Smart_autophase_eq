@@ -192,7 +192,7 @@ class Window(Q.QMainWindow):
         self.noise_output=Q.QSpinBox(); self.noise_output.setMinimum(1); gout.addWidget(self.noise_output,1)
         self.button(gout,'−',lambda:self.noise_level.stepDown()).setToolTip('Reduce generator level by 1 dB')
         self.button(gout,'+',lambda:self.noise_level.stepUp()).setToolTip('Increase generator level by 1 dB')
-        self.output_device=Q.QComboBox(); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
+        self.output_device=Q.QComboBox(); self.output_device.setPlaceholderText('Select matching output'); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
         self.noise_arm=Q.QCheckBox('Enable generator on Run'); self.noise_arm.setChecked(True); gn.addWidget(self.noise_arm)
         self.generator_note=Q.QLabel('Choose output before Run'); self.generator_note.setObjectName('muted'); self.generator_note.setWordWrap(True); gn.addWidget(self.generator_note)
         self.output_rows=[]; self.input_rows=[]; self.output_host=None; self.noise_armed_by_host={}; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
@@ -202,7 +202,7 @@ class Window(Q.QMainWindow):
         measure=Q.QWidget(); tabs.addTab(measure,'Measure')
         m=Q.QVBoxLayout(measure); m.setContentsMargins(10,10,10,10); m.setSpacing(7)
         m.addWidget(self.heading('INPUT DEVICE'))
-        self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
+        self.device=Q.QComboBox(); self.device.setPlaceholderText('Connect or select audio interface'); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
         self.auto_device=Q.QCheckBox('Automatically select sound card'); self.auto_device.setChecked(True); m.addWidget(self.auto_device)
         self.detect_note=Q.QLabel('Detecting installed audio endpoints…'); self.detect_note.setWordWrap(True); m.addWidget(self.detect_note)
         self.refresh_btn=self.button(m,'Refresh / Auto detect',lambda:self.refresh(force=True))
@@ -466,7 +466,7 @@ class Window(Q.QMainWindow):
 
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
-        old=self.output_device.currentData(); host=d[3] if d else None
+        old=self.output_device.currentData(); old_name=self.output_device.currentText(); host=d[3] if d else None
         if host!=self.output_host:
             if self.output_host is not None: self.noise_armed_by_host[self.output_host]=self.noise_arm.isChecked()
             self.output_host=host; self.noise_arm.blockSignals(True)
@@ -477,7 +477,8 @@ class Window(Q.QMainWindow):
         self.output_device.blockSignals(True); self.output_device.clear()
         for idx,n,h,name,default in candidates: self.output_device.addItem(name,(idx,n,h))
         self.output_device.setCurrentIndex(-1)
-        chosen=old[0] if old and self.manual_output and any(x[0]==old[0] for x in candidates) else matched[0] if matched else None
+        manual_matches=[x for x in candidates if old and x[2]==old[2] and x[3]==old_name]
+        chosen=manual_matches[0][0] if self.manual_output and len(manual_matches)==1 else matched[0] if matched else None
         for i in range(self.output_device.count()):
             if self.output_device.itemData(i)[0]==chosen: self.output_device.setCurrentIndex(i); break
         self.output_device.blockSignals(False); self.output_channels()
@@ -527,7 +528,7 @@ class Window(Q.QMainWindow):
         eng=None
         try:
             d=self.device.currentData()
-            if not demo and d is None: raise ValueError('No 2-channel audio device')
+            if not demo and d is None: raise ValueError('No dedicated audio interface selected. Connect the sound card or choose input in Config.')
             if not demo and self.ref.value()==self.mic.value(): raise ValueError('REF and MIC must differ')
             if not demo and 'ASIO' in d[3].upper() and not self.asio_confirmed:
                 if Q.QMessageBox.question(self,'ASIO driver stability','ASIO runs native vendor drivers. If Windows has restarted during measurement, use WASAPI or Demo until the driver is checked. Continue with ASIO?')!=Q.QMessageBox.StandardButton.Yes: return
