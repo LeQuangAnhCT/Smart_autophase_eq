@@ -38,8 +38,9 @@ class Window(Q.QMainWindow):
         left=Q.QFrame(); left.setObjectName('panel'); left.setMinimumWidth(145)
         l=Q.QVBoxLayout(left); l.setContentsMargins(6,6,6,6); l.setSpacing(4)
         l.addWidget(self.heading('TRANSFER FUNCTION'))
-        l.addWidget(Q.QLabel('Session Data'))
-        self.list=Q.QListWidget(); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
+        session_header=Q.QHBoxLayout(); l.addLayout(session_header); session_header.addWidget(Q.QLabel('Session Data'),1)
+        self.button(session_header,'⋯',self.trace_menu).setToolTip('Trace visibility and selection')
+        self.list=Q.QListWidget(); self.list.setTextElideMode(C.Qt.TextElideMode.ElideRight); self.list.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
         hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
         self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
         self.button(l,'Set role on selected',self.assign_role)
@@ -233,8 +234,10 @@ class Window(Q.QMainWindow):
         self.route_btn=self.button(m,'Check routing / delay (no change)',self.check_routing); self.route_btn.setEnabled(False)
         self.route_note=Q.QLabel('REF = electrical stimulus; MIC = measured response. Compare the physical input numbers with Smaart.'); self.route_note.setWordWrap(True); m.addWidget(self.route_note)
         self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
+        self.wiring_preset=self.button(m,'Preset: MIC 1 / REF 2 / OUT 2 + loopback OUT 1',self.apply_wiring_preset)
+        self.wiring_preset.setToolTip('Selects both output channels only after you confirm your physical cables. Does not start audio.')
         self.noise_pair.setToolTip('Confirm the physical wiring: OUT 1 to line IN 2, OUT 2 to loudspeaker. Output stays muted until On.')
-        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn]
+        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn,self.wiring_preset]
         self.output_device.currentIndexChanged.connect(self.output_channels)
         self.noise_arm.toggled.connect(self.output_channels)
         routing_note=Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'); routing_note.setWordWrap(True); m.addWidget(routing_note)
@@ -430,7 +433,7 @@ class Window(Q.QMainWindow):
             if curve is None:
                 return None
             f, y = curve.getOriginalDataset()
-            if not len(f) or not f[0] <= hz <= f[-1]:
+            if f is None or y is None or not len(f) or not f[0] <= hz <= f[-1]:
                 return None
             index = min(np.searchsorted(f, hz), len(f) - 1)
             if index and hz - f[index - 1] < f[index] - hz:
@@ -648,6 +651,15 @@ class Window(Q.QMainWindow):
         try: self.engine.commands.put_nowait((kind,value))
         except queue.Full: self.status.setText('Measurement command busy')
 
+    def apply_wiring_preset(self):
+        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
+        out=self.output_device.currentData()
+        if not out or out[1]<2: return self.err('Connect a matching two-channel output device first')
+        if Q.QMessageBox.question(self,'Loopback wiring','Confirm: IN 1 = measurement microphone; OUT 1 connects to line IN 2 (no phantom power); OUT 2 connects to loudspeaker. Turn down the loudspeaker level. Set this routing?')!=Q.QMessageBox.StandardButton.Yes:return
+        self.ref.setValue(2); self.mic.setValue(1); self.noise_output.setValue(2); self.noise_pair.setChecked(True); self.noise_arm.setChecked(True)
+        self.noise_level.setValue(-40); self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
+        self.route_note.setText('Preset applied. Generator remains muted until Run then On.')
+
     def swap_channels(self):
         if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
         a,b=self.ref.value(),self.mic.value(); self.ref.setValue(b); self.mic.setValue(a)
@@ -827,8 +839,23 @@ class Window(Q.QMainWindow):
         ms,y=impulse_preview(t)
         self.impulse_curve.setData(ms,y); self.impulse_curve.setPen(pg.mkPen(t.color,width=1))
         self.impulse_note.setText(t.name+f' | compensation {t.delay_samples*1000/t.fs:+.3f} ms · residual peak {ms[np.argmax(abs(y))]:+.3f} ms (estimate)' if len(ms) else 'Insufficient coherent data for impulse preview')
+    def trace_menu(self):
+        menu=Q.QMenu(self)
+        menu.addAction('Show all traces',lambda:self.set_all_trace_visibility(True))
+        menu.addAction('Hide all traces',lambda:self.set_all_trace_visibility(False))
+        menu.addAction('Select all',self.list.selectAll)
+        menu.addAction('Clear selection',self.list.clearSelection)
+        menu.exec(self.list.mapToGlobal(self.list.rect().topRight()))
+
+    def set_all_trace_visibility(self,visible):
+        self.list.blockSignals(True)
+        try:
+            for i in range(self.list.count()):self.list.item(i).setCheckState(C.Qt.CheckState.Checked if visible else C.Qt.CheckState.Unchecked)
+        finally:self.list.blockSignals(False)
+        self.clear_analysis()
+
     def add_trace(self,t):
-        self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
+        self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setToolTip(f'{t.name} | {t.role}'); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
         if self.held: return self.err('Resume live measurement before capture')
         t=self.engine.coherent_snapshot() if self.engine else self.live

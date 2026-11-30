@@ -78,3 +78,5 @@ RMS input meter (400 ms exponential power average), max RMS, 350 ms optional dis
 
 ## v0.6.3
 Spectrum RMS display with narrowband and 1, 1/3, 1/6, 1/12, 1/24 octave modes. Convert legacy Hann coherent-amplitude FFT bins into energy-normalized RMS power before summing. Spectrum display is uncalibrated dBFS, not SPL; synthetic saved traces do not represent real FFT spectra. Live spectrograph: 60 seconds, 0.5 s display samples, 384 log-frequency columns, fixed -100 to -20 dBFS RMS/bin range. Blank rows indicate no fresh frame. This is display history of the existing MIC spectrum, not a high-resolution IR spectrogram. Stored TF data and legacy CSV bin levels remain unchanged.
+
+Config wiring preset explicitly confirms IN 1 MIC / IN 2 REF / OUT 1 loopback / OUT 2 speaker; it resets the generator to -40 dBFS peak and does not start playback. Data bar includes show/hide all and selection actions.

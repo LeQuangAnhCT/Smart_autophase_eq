@@ -60,3 +60,20 @@ class WindowStabilityTests(unittest.TestCase):
             self.assertEqual(w.rms_value.text(),'-20.0')
         finally:
             w.close()
+
+    def test_spectrograph_and_rms_mode(self):
+        from unittest.mock import patch
+        with patch.object(Window,'refresh'):
+            w=Window()
+        try:
+            self.assertEqual((w.ref.value(),w.mic.value()),(2,1))
+            self.assertEqual(w.rta_bands.currentData(),3)
+            w.set_view('rta')
+            w.open_spectrograph()
+            self.assertEqual(w.spectro_data.shape,(120,384))
+            w.update_spectrograph(100.)
+            w.update_spectrograph(100.5)
+            w.clear_spectrograph()
+            self.assertIsNone(w.spectro_last_slot)
+            w.spectro.hide()
+        finally:w.close()
