@@ -341,4 +341,15 @@ QToolTip { background:#242424; color:#eee; border:1px solid #777; }
 
 if __name__=='__main__':
     app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(STYLE)
-    w=Window(); w.show(); sys.exit(app.exec())
+    w=Window()
+    if '--smoke-test' in sys.argv:
+        w.show()
+        w.start(True)
+        def verify():
+            ok=w.engine is not None and w.engine.frames>=4 and w.live is not None
+            w.close()
+            app.exit(0 if ok else 1)
+        C.QTimer.singleShot(7000,verify)
+    else:
+        w.show()
+    sys.exit(app.exec())

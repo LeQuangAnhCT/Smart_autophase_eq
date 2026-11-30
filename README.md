@@ -1,7 +1,10 @@
-# Smart AutoPhase EQ v0.1.0 — prototype
+# Smart AutoPhase EQ v0.2.0 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
-## Chạy trên Windows
+## Bộ cài Windows 10/11 x64
+Tải file `SmartAutoPhaseEQ-0.2.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+
+## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
 2. Giải nén source, chạy `setup_and_run.bat` (tạo môi trường riêng, cài dependency từ PyPI, chạy test, mở app). Lần sau dùng `run.bat`.
 3. Chọn Demo để kiểm tra bằng tín hiệu giả lập nội bộ, không phát âm thanh ra loa; đợi vài giây rồi Find Delay (~12.5 ms cộng trễ bộ lọc), Capture và Auto EQ.
@@ -19,7 +22,7 @@
 - DSP H1 transfer function, exponential spectral averaging, coherence, integer-sample cross-correlation delay ±500 ms; phase đã bù delay. Chưa có fractional delay, delay tracking, octave smoothing, calibration, impulse plot hoặc generator ra thiết bị. RTA là mức FFT bin dBFS, không phải calibrated SPL. Phase/EQ không được xem là căn chỉnh chính xác nếu coherence thấp, clipping, input clock khác nhau hoặc phản xạ mạnh.
 - Giao diện cập nhật khoảng 10 Hz; Python callback có copy/queue giới hạn; không bảo đảm hard real-time. Chưa benchmark phần cứng Windows/driver thật hoặc so sánh Smaart; driver WUA và API chưa kiểm thử trực tiếp.
 - `python -m unittest discover -s tests -v` chạy test delay +/-600 samples, transfer gain/phase/coherence qua ring wrap, PEQ và pair alignment, lưu/mở.
-- CI Windows chạy test và khởi tạo UI offscreen. Không có EXE ký số/installer trong bản này.
+- CI Windows chạy test và khởi tạo UI offscreen. Workflow build installer EXE chưa ký số và kiểm tra khởi chạy Demo, cài đặt/gỡ cài đặt trên Windows.
 
 ## Đưa source lên GitHub
 Tạo commit trong thư mục chứa README (không thêm Smaart archive/API key):

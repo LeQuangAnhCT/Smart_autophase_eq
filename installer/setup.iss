@@ -1,0 +1,44 @@
+#define AppName "Smart AutoPhase EQ"
+#define AppVersion "0.2.0"
+#define AppPublisher "Smart AutoPhase EQ"
+#define AppExe "SmartAutoPhaseEQ.exe"
+
+[Setup]
+AppId=SmartAutoPhaseEQ.Desktop
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppPublisher={#AppPublisher}
+AppPublisherURL=https://github.com/LeQuangAnhCT/Smart_autophase_eq
+DefaultDirName={localappdata}\Programs\Smart AutoPhase EQ
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputDir=..\installer-output
+OutputBaseFilename=SmartAutoPhaseEQ-0.2.0-x64-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\{#AppExe}
+VersionInfoVersion=0.2.0.0
+VersionInfoDescription=Smart AutoPhase EQ Windows Setup
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+
+[Files]
+Source: "..\dist\SmartAutoPhaseEQ\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
