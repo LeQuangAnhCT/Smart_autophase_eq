@@ -12,12 +12,13 @@ from display_processing import DisplayAverage, split_confidence, break_phase_wra
 from spectrum_processing import spectrum_values, spectrum_history_row
 from ui_theme import style_plot, STYLE as MODERN_STYLE
 from language_ui import LanguageUI
+from cross_wizard import CrossWizard
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.7')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.8')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -33,6 +34,8 @@ class Window(Q.QMainWindow):
         for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
             b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
             b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
+        self.cross_wizard=None
+        self.button(bar,'Auto Cross',self.open_auto_cross).setObjectName('accent')
         bar.addStretch()
         self.language_button=Q.QPushButton('VI / EN'); bar.addWidget(self.language_button)
         # Transport controls live in the right control strip.
@@ -340,6 +343,10 @@ class Window(Q.QMainWindow):
         candidate=next((v for v in range(other.minimum(),other.maximum()+1) if v!=changed.value()),None)
         if candidate is not None:
             blocker=C.QSignalBlocker(other); other.setValue(candidate); del blocker
+
+    def open_auto_cross(self):
+        if self.cross_wizard is None: self.cross_wizard=CrossWizard(self)
+        self.cross_wizard.show(); self.cross_wizard.raise_(); self.cross_wizard.activateWindow()
 
     def open_settings(self,index):
         self.settings_tabs.setCurrentIndex(index); self.settings.show(); self.settings.raise_(); self.settings.activateWindow()
@@ -723,7 +730,9 @@ class Window(Q.QMainWindow):
             try:
                 while True:
                     kind,value=e.results.get_nowait()
-                    if kind=='error': logging.error('Audio: %s',value); self.report.setPlainText(str(value))
+                    if self.cross_wizard is not None and self.cross_wizard.isVisible(): self.cross_wizard.audio_result(kind,value)
+                    if kind=='cross_reset': self.live=None; self.last=None; self.clear_eq()
+                    elif kind=='error': logging.error('Audio: %s',value); self.report.setPlainText(str(value))
                     elif kind=='track_status': self.track_btn.setToolTip(str(value))
                     elif kind=='average': self.last=None; self.live=None; self.clear_eq()
                     elif kind in ('route','negative_delay'):
@@ -1100,6 +1109,7 @@ class Window(Q.QMainWindow):
         if self.audio_state in ('starting','stopping'): event.ignore(); return
         self.closing=True; self.timer.stop(); self.render_timer.stop(); self.stop(); self.settings.hide()
         if self.spectro is not None:self.spectro.hide()
+        if self.cross_wizard is not None:self.cross_wizard.hide()
         event.accept()
 
 STYLE = """
