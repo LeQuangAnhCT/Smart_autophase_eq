@@ -5,13 +5,13 @@ from PySide6 import QtWidgets as Q, QtCore as C
 import pyqtgraph as pg
 from audio import AudioEngine, sd
 from dsp import propose_eq, eq_curve, align_pair
-import storage, drivers, ai
+import storage, drivers, ai, advisor
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.2.0')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.3.0')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         root=Q.QWidget(); self.setCentralWidget(root)
@@ -33,6 +33,8 @@ class Window(Q.QMainWindow):
         l.addWidget(self.heading('DATA BAR'))
         self.list=Q.QListWidget(); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
         hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
+        self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
+        self.button(l,'Set role on selected',self.assign_role)
         self.button(l,'Capture',self.capture).setObjectName('accent')
         b=Q.QHBoxLayout(); l.addLayout(b); self.button(b,'Rename',self.rename); self.button(b,'Delete',self.delete)
         l.addWidget(self.heading('SESSION'))
@@ -43,7 +45,7 @@ class Window(Q.QMainWindow):
         p=Q.QVBoxLayout(center); p.setContentsMargins(0,0,0,0); p.setSpacing(3)
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
-        self.plots={}; self.curves={}; self.panes={}
+        self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None
         frequencies=[20,31.5,63,125,250,500,1000,2000,4000,8000,16000,20000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         for k,title,unit,yrange in [('phase','PHASE','°',(-180,180)),('mag','MAGNITUDE','dB',(-30,20)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
@@ -93,10 +95,22 @@ class Window(Q.QMainWindow):
         self.target=Q.QDoubleSpinBox(); self.target.setRange(-40,40); self.target.setValue(0); self.target.setSuffix(' dB')
         for label,w in [('Low',self.lo),('High',self.hi),('Target',self.target)]: form.addRow(label,w)
         self.button(e,'Auto EQ / Preview',self.auto_eq).setObjectName('accent'); self.button(e,'Align 2 traces',self.align); self.button(e,'Clear EQ',self.clear_eq); e.addStretch()
+        system=Q.QWidget(); tabs.addTab(system,'System')
+        sy=Q.QVBoxLayout(system); sy.setContentsMargins(6,6,6,6); sy.setSpacing(4)
+        sy.addWidget(self.heading('SYSTEM ANALYSIS'))
+        self.environment=Q.QComboBox(); self.environment.addItems(list(advisor.PROFILES)); sy.addWidget(self.environment)
+        self.confirm_pair=Q.QCheckBox('Same mic / reference / gain / clock'); sy.addWidget(self.confirm_pair)
+        self.auto_review=Q.QCheckBox('Analyze after capture / stop'); self.auto_review.setChecked(True); sy.addWidget(self.auto_review)
+        self.button(sy,'Analyze selected (1–8)',self.system_analysis).setObjectName('accent')
+        self.button(sy,'Clear highlights',self.clear_analysis)
+        legend=Q.QLabel('Phase: green aligned, amber attention, red cancellation risk. Mag: amber peak, purple dip, gray low coherence.'); legend.setWordWrap(True); sy.addWidget(legend)
+        sy.addWidget(self.heading('SYNTHETIC TEST DATA'))
+        self.scenario=Q.QComboBox(); self.scenario.addItems(list(advisor.SCENARIOS)); sy.addWidget(self.scenario)
+        self.button(sy,'Load synthetic case',self.load_case); sy.addStretch()
         ai_tab=Q.QWidget(); tabs.addTab(ai_tab,'AI')
         a=Q.QVBoxLayout(ai_tab); a.setContentsMargins(6,6,6,6); a.addWidget(self.heading('AI ANALYSIS'))
         self.key=Q.QLineEdit(); self.key.setEchoMode(Q.QLineEdit.EchoMode.Password); self.key.setPlaceholderText('OpenAI API key (session only)'); a.addWidget(self.key)
-        self.model=Q.QLineEdit('gpt-4.1-mini'); a.addWidget(Q.QLabel('Model')); a.addWidget(self.model); self.button(a,'Analyze selected trace',self.ai_analysis); a.addStretch()
+        self.model=Q.QLineEdit('gpt-4.1-mini'); a.addWidget(Q.QLabel('Model')); a.addWidget(self.model); self.button(a,'Analyze selected system',self.ai_analysis); a.addStretch()
         s.addWidget(self.heading('RESULT / LOG')); self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(70); s.addWidget(self.report,1)
         split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([175,1040,285])
 
@@ -105,6 +119,10 @@ class Window(Q.QMainWindow):
         self.button(footer,'Reset zoom',self.reset_zoom)
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
+        self.list.itemSelectionChanged.connect(self.clear_analysis)
+        self.environment.currentIndexChanged.connect(self.clear_analysis)
+        self.confirm_pair.toggled.connect(self.clear_analysis)
+        for control in (self.lo,self.hi,self.target): control.valueChanged.connect(self.clear_analysis)
         self.set_view('tf')
         self.timer=C.QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(100); self.refresh(); self.redraw()
 
@@ -136,7 +154,8 @@ class Window(Q.QMainWindow):
         j=int(np.clip(np.searchsorted(t.f,hz),0,len(t.f)-1))
         if j>0 and abs(t.f[j-1]-hz)<abs(t.f[j]-hz): j-=1
         mag=f'{t.mag[j]:+.2f} dB' if t.coh[j]>=.6 else '— dB'
-        phase=f'{t.phase[j]:+.1f} °' if t.coh[j]>=.6 else '— °'
+        ph=t.phase[j] if self.phase_reference is None else (t.phase[j]+360*t.f[j]*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
+        phase=f'{ph:+.1f} °' if t.coh[j]>=.6 else '— °'
         self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
     def update_meters(self,levels=None):
@@ -177,12 +196,17 @@ class Window(Q.QMainWindow):
             self.stop_btn.setEnabled(True); self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
         except Exception as e: self.err(e)
     def stop(self):
+        was_running=self.engine is not None
+        valid=was_running and self.engine.frames>=4 and not self.engine.clipping
         if self.engine:
             try: self.engine.stop()
             except Exception as e: self.err(e)
             self.engine=None
         for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(True)
         self.stop_btn.setEnabled(False); self.status.setText('Stopped — last trace retained'); self.update_meters()
+        if was_running and not valid:
+            self.live=None; self.last=None; self.clear_eq()
+        if valid and self.live is not None and self.auto_review.isChecked() and not getattr(self,'closing',False): self.review_live()
     def find(self):
         if not self.engine: return self.err('Start measurement first')
         self.engine.commands.put(('find',None))
@@ -221,30 +245,37 @@ class Window(Q.QMainWindow):
             for k,g in self.plots.items():
                 key=(id,k); desired.add(key); mask=t.f>0; y=getattr(t,k).copy(); y=y*100 if k=='coh' else y
                 if k in ('mag','phase'): y[t.coh<.6]=np.nan
-                if k=='phase': y[1:][np.abs(np.diff(y))>180]=np.nan
+                if k=='phase':
+                    if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
+                    y[1:][np.abs(np.diff(y))>180]=np.nan
                 if key not in self.curves: self.curves[key]=g.plot(pen=pg.mkPen(t.color,width=1.5),connect='finite')
                 self.curves[key].setPen(pg.mkPen(t.color,width=1.5)); self.curves[key].setData(t.f[mask],y[mask])
         if self.preview:
             t,filters=self.preview; d,ph=eq_curve(t.f,t.fs,filters); mask=t.f>0
             for k,y in [('mag',t.mag+d),('phase',(t.phase+ph+180)%360-180)]:
                 y=y.copy(); y[t.coh<.6]=np.nan
-                if k=='phase': y[1:][np.abs(np.diff(y))>180]=np.nan
+                if k=='phase':
+                    if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
+                    y[1:][np.abs(np.diff(y))>180]=np.nan
                 key=('preview',k); desired.add(key)
                 if key not in self.curves: self.curves[key]=self.plots[k].plot(pen=pg.mkPen('#ffffff',width=2,style=C.Qt.PenStyle.DashLine),connect='finite')
                 self.curves[key].setData(t.f[mask],y[mask])
         for key in set(self.curves)-desired: self.plots[key[1]].removeItem(self.curves.pop(key))
     def add_trace(self,t):
-        self.traces.append(t); item=Q.QListWidgetItem(t.name); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
+        self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
         if self.live is None or (self.engine and (self.engine.frames<4 or self.engine.clipping)): return self.err('Wait for valid, unclipped measurement (4+ FFT frames)')
         if len(self.traces)>=200:return self.err('200 trace limit')
-        name,ok=Q.QInputDialog.getText(self,'Capture','Name',text=f"{'DEMO ' if getattr(self,'demo',False) else ''}Trace {len(self.traces)+1}")
-        if ok and name.strip(): self.add_trace(self.live.clone(name.strip(),COLORS[len(self.traces)%len(COLORS)]))
+        name,ok=Q.QInputDialog.getText(self,'Capture','Name',text=f"{'DEMO ' if getattr(self,'demo',False) else ''}{self.role.currentText()} {len(self.traces)+1}")
+        if ok and name.strip():
+            t=self.live.clone(name.strip(),COLORS[len(self.traces)%len(COLORS)]); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False))
+            self.add_trace(t); self.list.clearSelection(); self.list.setCurrentRow(len(self.traces)-1)
+            if self.auto_review.isChecked(): self.system_analysis()
     def rename(self):
         i=self.list.currentRow()
         if i<0:return
         name,ok=Q.QInputDialog.getText(self,'Rename','Name',text=self.traces[i].name)
-        if ok and name.strip(): self.traces[i].name=name.strip(); self.list.item(i).setText(name.strip())
+        if ok and name.strip(): self.traces[i].name=name.strip(); self.list.item(i).setText(f'[{self.traces[i].role}] {name.strip()}'); self.clear_analysis()
     def delete(self):
         for i in sorted([self.list.row(x) for x in self.list.selectedItems()],reverse=True): self.traces.pop(i); self.list.takeItem(i)
         self.clear_eq(); self.redraw()
@@ -271,17 +302,73 @@ class Window(Q.QMainWindow):
                 with open(p if p.endswith('.csv') else p+'.csv','w',newline='',encoding='utf-8') as f:
                     w=csv.writer(f); w.writerow(['frequency_hz','magnitude_db','phase_deg','coherence','rta_dbfs','measurement_delay_samples','sample_rate']); w.writerows(zip(t.f,t.mag,t.phase,t.coh,t.rta,[t.delay_samples]*len(t.f),[t.fs]*len(t.f)))
         except Exception as e:self.err(e)
-    def clear_eq(self):self.filters=[]; self.preview=None; self.redraw()
-    def auto_eq(self):
+    def clear_eq(self):
+        self.filters=[]; self.preview=None; self.clear_analysis(); self.redraw()
+
+    def clear_analysis(self,*_):
+        for k,item in self.analysis_regions: self.plots[k].removeItem(item)
+        self.analysis_regions=[]; self.phase_reference=None
+        if hasattr(self,'cursor'): self.cursor.setText('CURSOR     — Hz      — dB      — °')
+        self.redraw()
+
+    def assign_role(self):
+        for item in self.list.selectedItems():
+            t=self.traces[self.list.row(item)]; t.role=self.role.currentText(); item.setText(f'[{t.role}] {t.name}')
+        self.clear_analysis()
+
+    def load_case(self):
+        if self.engine: return self.err('Stop measurement first')
+        ts=advisor.synthetic_case(self.scenario.currentText())
+        if len(self.traces)+len(ts)>200: return self.err('200 trace limit')
+        self.live=None; self.last=None; self.clear_eq(); self.list.clearSelection()
+        first=len(self.traces)
+        for t in ts: self.add_trace(t)
+        for i in range(first,len(self.traces)): self.list.item(i).setSelected(True)
+        self.confirm_pair.setChecked(True)
+        self.system_analysis()
+
+    def selected_system(self):
+        rows=sorted(self.list.row(x) for x in self.list.selectedItems())
+        if rows: return [self.traces[i] for i in rows]
+        if self.live is not None:
+            t=self.live.clone('Live',self.live.color); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False)); return [t]
+        return [self.chosen()]
+
+    def show_analysis(self,ts,result):
+        self.clear_analysis()
+        palette={'phase_aligned':(70,190,90,55),'phase_attention':(235,175,40,65),'phase_cancellation_risk':(245,60,55,75),'peak_review':(235,175,40,50),'dip_no_boost':(175,90,210,55),'low_coherence':(145,145,145,60)}
+        def mark(plot,r):
+            lo,hi=r['hz']
+            if lo>=hi or lo<=0: return
+            region=pg.LinearRegionItem(values=(np.log10(lo),np.log10(hi)),movable=False,brush=pg.mkBrush(*palette[r['kind']]),pen=pg.mkPen(None))
+            region.setZValue(-5); self.plots[plot].addItem(region,ignoreBounds=True); self.analysis_regions.append((plot,region))
+        focus=next((p for p in result['pairs'] if 'focus_hz' in p),None)
+        if focus:
+            self.phase_reference=ts[0].delay_samples/ts[0].fs
+            for r in focus['regions']: mark('phase',r)
+        for r in result['traces'][0]['regions']:
+            mark('mag',r)
+            if r['kind']=='low_coherence': mark('coh',r)
+        self.filters=result['traces'][0]['filters']; self.preview=(ts[0],self.filters) if self.filters else None
+        self.redraw()
+        header='Highlights: first reliable pair; EQ preview: first trace only. Pair phase shown using common reference.\n' if focus else 'Highlights / EQ preview: first trace only.\n'
+        self.report.setPlainText(header+json.dumps(result,indent=2,ensure_ascii=False))
+
+    def review_live(self):
         try:
-            t=self.chosen(); self.filters=propose_eq(t,self.lo.value(),self.hi.value(),self.target.value()); self.preview=(t,self.filters); self.redraw(); self.report.setPlainText('Cut-only PEQ | preview only\n'+json.dumps(self.filters,indent=2))
-        except Exception as e:self.err(e)
-    def align(self):
+            t=self.live.clone('Live',self.live.color); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False))
+            result=advisor.system_report([t],self.lo.value(),self.hi.value(),self.target.value(),self.environment.currentText())
+            self.show_analysis([t],result)
+        except Exception as e: self.report.setPlainText(str(e))
+
+    def system_analysis(self):
         try:
-            items=sorted(self.list.row(x) for x in self.list.selectedItems())
-            if len(items)!=2:raise ValueError('Ctrl-select 2 captures; set crossover Low / High. Same mic position and reference required.')
-            a,b=[self.traces[i] for i in items]; result=align_pair(a,b,self.lo.value(),self.hi.value()); self.report.setPlainText(f'A: {a.name}\nB: {b.name}\n'+json.dumps(result,indent=2)+'\nProposal only. Verify by measuring combined response.')
-        except Exception as e:self.err(e)
+            ts=self.selected_system()
+            result=advisor.system_report(ts,self.lo.value(),self.hi.value(),self.target.value(),self.environment.currentText(),self.confirm_pair.isChecked())
+            self.show_analysis(ts,result)
+        except Exception as e: self.err(e)
+    def auto_eq(self): self.system_analysis()
+    def align(self): self.system_analysis()
     def job(self,fn,callback):
         if self.busy:return self.err('Another background operation is running')
         self.busy=True
@@ -291,9 +378,16 @@ class Window(Q.QMainWindow):
         threading.Thread(target=worker,daemon=True).start()
     def ai_analysis(self):
         try:
-            t=self.chosen(); key=self.key.text(); model=self.model.text(); lo,hi,target=self.lo.value(),self.hi.value(),self.target.value(); filters=propose_eq(t,lo,hi,target)
-            if Q.QMessageBox.question(self,'AI API','Send selected measurement and name to OpenAI? API charges may apply.')!=Q.QMessageBox.StandardButton.Yes:return
-            self.report.setPlainText('Analyzing…'); self.job(lambda:ai.analyze(t,filters,key,model,target,lo,hi),self.report.setPlainText)
+            if self.busy: return self.err('Another background operation is running')
+            ts=self.selected_system(); key=self.key.text(); model=self.model.text()
+            lo,hi,target=self.lo.value(),self.hi.value(),self.target.value()
+            result=advisor.system_report(ts,lo,hi,target,self.environment.currentText(),self.confirm_pair.isChecked())
+            self.show_analysis(ts,result)
+            if not key.strip(): return self.err('API key is required')
+            if Q.QMessageBox.question(self,'AI API','Send selected measurements, names, roles and environment to OpenAI? API charges may apply.')!=Q.QMessageBox.StandardButton.Yes:return
+            points=[advisor.api_points(t,lo,hi) for t in ts]
+            self.report.appendPlainText('\nAnalyzing with AI…')
+            self.job(lambda:ai.analyze_system(result,points,key,model),lambda answer:self.report.appendPlainText('\nAI REPORT\n'+answer))
         except Exception as e:self.err(e)
     def driver_dialog(self):
         if self.engine:return self.err('Stop measurement before driver operations')
@@ -309,7 +403,7 @@ class Window(Q.QMainWindow):
         labels=[f"{i+1}. {r['title']} | {r['hardware_id']}" for i,r in enumerate(rows)]; self.report.setPlainText('\n'.join(labels)); choice,ok=Q.QInputDialog.getItem(self,'Windows Update','Choose matching driver to download (not install)',labels,0,False)
         if ok:
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
-    def closeEvent(self,event):self.stop(); event.accept()
+    def closeEvent(self,event):self.closing=True; self.stop(); event.accept()
 
 STYLE = """
 QWidget { background:#242424; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }

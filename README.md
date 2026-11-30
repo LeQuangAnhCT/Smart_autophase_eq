@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.2.0 — preview
+# Smart AutoPhase EQ v0.3.0 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.2.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.3.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -34,3 +34,11 @@ git remote add origin https://github.com/LeQuangAnhCT/Smart_autophase_eq.git
 git push -u origin main
 ```
 Nếu repo đã có commit, clone trước, sao chép source vào repo rồi commit/push; không force push.
+
+
+## System Advisor v0.3.0
+- Gán role trước khi Capture hoặc Set role on selected: Full/Main, Sub, Low, Mid, High, Monitor, Fill, Delay speaker, Other. Role lưu trong NPZ, mở được NPZ cũ.
+- Tab System: chọn môi trường, nhập Low/High và Target dB ở EQ / Phase; Ctrl-select 1–8 trace. Chỉ xác nhận cùng mic/reference/clock/gain nếu thực sự đúng. Với nhiều trace, báo cáo từng cặp; không phải nghiệm delay toàn hệ thống. Vùng overlap tự tìm theo mức tương đối và coherence. Phase overlay dùng common reference, không so sánh tùy tiện phase đã compensate độc lập.
+- Màu xanh/vàng/đỏ cho vùng phase của cặp tin cậy đầu tiên; mag vàng đỉnh, tím dip không boost, xám coherence thấp. EQ preview cho trace đầu tiên, giới hạn cut/Q theo môi trường; target tương đối, không phải SPL. Không tự thay đổi DSP phần cứng. Đo lại tổng và nhiều vị trí.
+- Load synthetic case: 13 tình huống tạo từ mô hình lọc, delay, polarity, phản xạ và coherence giả lập; dữ liệu có nhãn SYNTH, không phải đo thực địa. Có thể Save NPZ và Export CSV. Không trộn synthetic với đo thật.
+- AI tab gửi dữ liệu đo đã lấy mẫu, vai trò, môi trường và báo cáo DSP khi có API key và xác nhận. Không tự gọi API. API không phải công cụ tính delay chính; các ngưỡng là heuristic cần hiệu chỉnh bằng đo thực.

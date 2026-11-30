@@ -14,8 +14,10 @@ class Trace:
     delay_samples: int
     name: str = 'Live'
     color: str = '#51dfb6'
+    role: str = 'Other'
+    synthetic: bool = False
     def clone(self, name, color):
-        return Trace(*(x.copy() for x in (self.f,self.mag,self.phase,self.coh,self.rta)),self.fs,self.delay_samples,name,color)
+        return Trace(*(x.copy() for x in (self.f,self.mag,self.phase,self.coh,self.rta)),self.fs,self.delay_samples,name,color,self.role,self.synthetic)
 
 class Analyzer:
     def __init__(self, fs=48000, n=32768):
