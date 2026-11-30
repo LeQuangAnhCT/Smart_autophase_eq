@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.6.5 — preview
+# Smart AutoPhase EQ v0.6.6 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.6.5-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.6.6-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -87,3 +87,7 @@ Display-only slider 0–100 (default 75). At minimum, only bins at or above Min.
 
 ## v0.6.5
 Giao diện tiếng Việt/Anh, cấu hình âm thanh gọn, nhiễu hồng mặc định -10 dBFS peak (khởi động tắt tiếng), render mục tiêu 60 Hz với chuyển tiếp chỉ dành cho hiển thị. Chưa xác nhận FPS hoặc độ chính xác trên thiết bị thật.
+
+
+## v0.6.6
+Reduce audio callback overhead, request 150 ms WASAPI duplex latency, skip settled plot repaints and temporarily reduce display refresh to 30 Hz after output underruns. Real interface playback still requires verification.
