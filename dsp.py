@@ -71,9 +71,10 @@ class Analyzer:
         if self.frames<4 or quiet: coh[:]=0
         mag=20*np.log10(np.maximum(np.abs(H),1e-9)); mag[~valid]=np.nan
         phase=np.angle(H,deg=True); phase[~valid]=np.nan
-        if quiet: mag[:]=np.nan; phase[:]=np.nan; self.reset_average()
+        if quiet: mag[:]=np.nan; phase[:]=np.nan
         amp=np.sqrt(self.syy)*2/self.window.sum(); amp[0]/=2; amp[-1]/=2
         rta=20*np.log10(np.maximum(amp,1e-9))
+        if quiet: self.reset_average()
         return Trace(self.f.copy(),mag,phase,coh,rta,self.fs,self.delay)
     def find_delay(self):
         a=self.history(min(self.count,2*self.fs)).copy()
