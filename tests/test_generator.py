@@ -22,6 +22,31 @@ class GeneratorTests(unittest.TestCase):
                 self.assertTrue(np.array_equal(out[:,0],out[:,1]))
                 self.assertLessEqual(float(np.max(abs(out))),.010001)
             finally: e.stop()
+    def test_continuous_generator_variable_blocks_wrap_and_pair(self):
+        fs=48000
+        e=AudioEngine(fs,4096); stream=MagicMock()
+        devices={2:dict(hostapi=0,max_input_channels=2,max_output_channels=0),5:dict(hostapi=0,max_input_channels=0,max_output_channels=2)}
+        wave=np.random.default_rng(11).uniform(-1,1,fs*8).astype(np.float32)
+        with patch('audio.pink_noise',return_value=wave),patch('audio.sd.query_devices',side_effect=lambda i:devices[i]),patch('audio.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('audio.sd.check_input_settings'),patch('audio.sd.check_output_settings'),patch('audio.sd.WasapiSettings',create=True),patch('audio.sd.Stream',return_value=stream) as opened,patch.object(e,'_put'):
+            e.start(2,0,1,noise_output=1,noise_pair=True,output_device=5)
+            try:
+                cb=opened.call_args.kwargs['callback']
+                e.noise_gain=10**(-10/20)
+                # Warm up the gain ramp, then verify > 12 seconds of output
+                # across varying callback sizes and the 8-second wrap boundary.
+                n=8192
+                cb(np.zeros((n,2),np.float32),np.empty((n,2),np.float32),n,None,False)
+                offset=n
+                while offset<fs*13:
+                    n=(128,257,1024,511,2048)[offset%5]
+                    out=np.full((n,2),np.nan,np.float32)
+                    cb(np.zeros((n,2),np.float32),out,n,None,False)
+                    expected=wave[np.arange(offset,offset+n)%len(wave)]*e.noise_gain
+                    np.testing.assert_allclose(out[:,1],expected,rtol=1e-6,atol=1e-7)
+                    np.testing.assert_array_equal(out[:,0],out[:,1])
+                    offset+=n
+                self.assertEqual(e.output_gaps,0)
+            finally: e.stop()
     def test_reject_mixed_host(self):
         e=AudioEngine(48000,4096)
         devices={2:dict(hostapi=0,max_input_channels=2,max_output_channels=0),5:dict(hostapi=1,max_output_channels=2)}
