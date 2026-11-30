@@ -6,14 +6,27 @@ from scipy import signal
 import sounddevice as sd
 from dsp import Analyzer
 
+def pink_noise(fs):
+    """Periodic, band limited pink noise normalized to unit peak."""
+    samples = 8 * fs
+    frequencies = np.fft.rfftfreq(samples, 1 / fs)
+    band = (frequencies >= 20) & (frequencies <= min(20000, fs * .45))
+    spectrum = np.zeros(frequencies.size, dtype=complex)
+    phase = np.random.default_rng().uniform(0, 2 * np.pi, band.sum())
+    spectrum[band] = np.exp(1j * phase) / np.sqrt(frequencies[band])
+    noise = np.fft.irfft(spectrum, n=samples)
+    return (noise / np.max(np.abs(noise))).astype(np.float32)
+
 class AudioEngine:
     def __init__(self,fs,n):
+        self.stream_error = None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=32); self.commands=queue.Queue(); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
+        self.last_audio_block = time.monotonic()
         if status: self.dropped+=1
         try: self.blocks.put_nowait(data)
         except queue.Full: self.dropped+=1
-    def start(self,device=None,ref=0,mic=1,demo=False):
+    def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False):
         if not demo:
             dev=sd.query_devices(device); host=sd.query_hostapis(dev['hostapi'])['name']; extra=None; channels=max(ref,mic)+1
             if 'ASIO' in host.upper(): extra=sd.AsioSettings(channel_selectors=[ref,mic]); channels=2
@@ -22,7 +35,55 @@ class AudioEngine:
             def callback(indata,frames,time_info,status):
                 data=indata.copy() if extra is not None else indata[:,[ref,mic]].copy()
                 self._put(data,bool(status))
-            self.stream=sd.InputStream(device=device,channels=channels,samplerate=self.fs,dtype='float32',blocksize=0,latency='high',callback=callback,extra_settings=extra)
+            settings = dict(device=device, samplerate=self.fs, dtype='float32',
+                            blocksize=0, latency='high')
+            if noise_output is None:
+                self.stream = sd.InputStream(channels=channels, callback=callback,
+                                             extra_settings=extra, **settings)
+            else:
+                if extra is None or not 0 <= noise_output < dev['max_output_channels']:
+                    raise ValueError('Pink noise requires an ASIO device with the selected output.')
+                waveform = pink_noise(self.fs)
+                offset = 0
+                gain = 0.
+                self.noise_gain = 0.
+                output_count = min(2, dev['max_output_channels'])
+                first_output = min(noise_output, dev['max_output_channels'] - output_count)
+                if output_count == 2:
+                    first_output -= first_output % 2
+                    first_output = min(first_output, dev['max_output_channels'] - 2)
+                output_settings = sd.AsioSettings(
+                    channel_selectors=list(range(first_output, first_output + output_count)))
+
+                def duplex(indata, outdata, frames, time_info, status):
+                    nonlocal offset, gain
+                    target = self.noise_gain
+                    output = outdata[:, noise_output - first_output]
+                    if gain or target:
+                        written = 0
+                        while written < frames:
+                            count = min(frames - written, len(waveform) - offset)
+                            output[written:written + count] = waveform[offset:offset + count]
+                            offset = (offset + count) % len(waveform)
+                            written += count
+                        if gain != target:
+                            output *= np.linspace(gain, target, frames, dtype=np.float32)
+                        else:
+                            output *= gain
+                    else:
+                        output.fill(0)
+                    if output_count == 2:
+                        other = outdata[:, 1 - (noise_output - first_output)]
+                        if noise_pair:
+                            other[:] = output
+                        else:
+                            other.fill(0)
+                    gain = target
+                    callback(indata, frames, time_info, status)
+
+                self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
+                                        extra_settings=(extra, output_settings), **settings)
+            self.last_audio_block = time.monotonic()
             try: self.stream.start()
             except Exception: self.stream.close(); self.stream=None; raise
         self.thread=threading.Thread(target=self._work,daemon=True); self.thread.start()
@@ -46,7 +107,14 @@ class AudioEngine:
                     except Exception as e: self.results.put(('error',str(e)))
             except queue.Empty: pass
             try: data=self.blocks.get(timeout=.05)
-            except queue.Empty: continue
+            except queue.Empty:
+                if self.stream is not None and time.monotonic() - self.last_audio_block > 5:
+                    self.latest = None
+                    self.frames = 0
+                    self.stream_error = ('Audio stream stopped receiving samples. '
+                                         'Check the interface, refresh devices, then press Run again.')
+                    self.stop_event.set()
+                continue
             if seen!=self.dropped:
                 seen=self.dropped; self.dsp.clear(); self.latest=None; self.frames=0
                 # Discard queued pre-gap data rather than joining discontinuous blocks.

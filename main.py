@@ -1,6 +1,7 @@
 import sys, os, threading, queue, json, csv
 from pathlib import Path
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 from PySide6 import QtWidgets as Q, QtCore as C
 import pyqtgraph as pg
 from audio import AudioEngine, sd
@@ -11,7 +12,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.3.0')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.4.4')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         root=Q.QWidget(); self.setCentralWidget(root)
@@ -43,16 +44,53 @@ class Window(Q.QMainWindow):
 
         center=Q.QWidget(); center.setMinimumWidth(380)
         p=Q.QVBoxLayout(center); p.setContentsMargins(0,0,0,0); p.setSpacing(3)
+        acquisition = Q.QHBoxLayout()
+        p.addLayout(acquisition)
+        acquisition.addWidget(Q.QLabel('Sample rate (Hz)'))
+        self.fs = Q.QComboBox()
+        self.fs.addItems(['44100', '48000', '88200', '96000'])
+        self.fs.setCurrentText('48000')
+        self.fs.setToolTip('Stop measurement before changing sample rate')
+        acquisition.addWidget(self.fs)
+        acquisition.addWidget(Q.QLabel('FFT size'))
+        self.n = Q.QComboBox()
+        self.n.addItems(['32768','65536','16384','8192','4096','131072'])
+        acquisition.addWidget(self.n)
+        acquisition.addWidget(Q.QLabel('Min. coherence'))
+        self.plot_coherence = Q.QSpinBox()
+        self.plot_coherence.setRange(0, 100)
+        self.plot_coherence.setSuffix(' %')
+        self.plot_coherence.setValue(60)
+        acquisition.addWidget(self.plot_coherence)
+        self.show_low_coherence = Q.QCheckBox('Faint low coherence')
+        self.show_low_coherence.setChecked(True)
+        self.show_low_coherence.setToolTip('Show low-confidence magnitude as a dim line. EQ analysis still uses its own coherence rules.')
+        acquisition.addWidget(self.show_low_coherence)
+        acquisition.addStretch()
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
         self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None
+        self.smoothing = {}
         frequencies=[20,31.5,63,125,250,500,1000,2000,4000,8000,16000,20000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         for k,title,unit,yrange in [('phase','PHASE','°',(-180,180)),('mag','MAGNITUDE','dB',(-30,20)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
             pane=Q.QFrame(); pane.setObjectName('plotPanel')
-            v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0); v.addWidget(self.heading(title))
-            g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
-            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.23)
+            v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0)
+            header = Q.QHBoxLayout()
+            v.addLayout(header)
+            header.addWidget(self.heading(title), 1)
+            if k in ('phase', 'mag', 'coh'):
+                smoothing = Q.QComboBox()
+                smoothing.setAccessibleName(f'{title} smoothing')
+                for label, bands in [('Off', 0), ('1/24 octave', 24), ('1/12 octave', 12),
+                                     ('1/6 octave', 6), ('1/3 octave', 3), ('1/2 octave', 2)]:
+                    smoothing.addItem(label, bands)
+                smoothing.setCurrentIndex({'phase': 3, 'mag': 4, 'coh': 2}[k])
+                header.addWidget(Q.QLabel('Smoothing'))
+                header.addWidget(smoothing)
+                self.smoothing[k] = smoothing
+            g=pg.PlotWidget(); g.setBackground('#0b1118'); g.setLogMode(x=True,y=False)
+            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.16)
             g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
             axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks])
             for axis_name in ('left','bottom'):
@@ -78,10 +116,26 @@ class Window(Q.QMainWindow):
         self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
         self.refresh_btn=self.button(m,'Refresh devices',self.refresh)
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
-        self.fs=Q.QComboBox(); self.fs.addItems(['48000','44100','96000']); self.n=Q.QComboBox(); self.n.addItems(['32768','65536','16384','8192','4096','131072'])
         form=Q.QFormLayout(); m.addLayout(form)
-        for label,w in [('Reference',self.ref),('Measurement',self.mic),('Sample rate',self.fs),('FFT size',self.n)]: form.addRow(label,w)
+        for label,w in [('Reference',self.ref),('Measurement',self.mic)]: form.addRow(label,w)
         self.controls=[self.device,self.ref,self.mic,self.fs,self.n]
+        self.noise_arm = Q.QCheckBox('Enable ASIO pink noise')
+        m.addWidget(self.noise_arm)
+        self.noise_pair = Q.QCheckBox('Also send to paired output (REF loopback)')
+        m.addWidget(self.noise_pair)
+        self.noise_output = Q.QSpinBox()
+        self.noise_output.setMinimum(1)
+        form.addRow('Noise output', self.noise_output)
+        self.noise_level = Q.QSpinBox()
+        self.noise_level.setRange(-65, -20)
+        self.noise_level.setValue(-40)
+        self.noise_level.setSuffix(' dBFS peak')
+        form.addRow('Noise level', self.noise_level)
+        self.noise_play = self.button(m, 'Pink Noise', self.set_noise)
+        self.noise_play.setCheckable(True)
+        self.noise_play.setEnabled(False)
+        self.noise_level.valueChanged.connect(lambda _: self.set_noise(self.noise_play.isChecked()))
+        self.controls.extend((self.noise_arm, self.noise_output, self.noise_pair))
         m.addWidget(self.heading('MEASUREMENT DELAY'))
         self.delay=Q.QDoubleSpinBox(); self.delay.setRange(-500,500); self.delay.setDecimals(3); self.delay.setSuffix(' ms'); m.addWidget(self.delay)
         b=Q.QHBoxLayout(); m.addLayout(b); self.button(b,'Find Delay',self.find); self.button(b,'Set delay',self.set_delay)
@@ -94,6 +148,10 @@ class Window(Q.QMainWindow):
         self.hi=Q.QDoubleSpinBox(); self.hi.setRange(20,20000); self.hi.setValue(20000); self.hi.setSuffix(' Hz')
         self.target=Q.QDoubleSpinBox(); self.target.setRange(-40,40); self.target.setValue(0); self.target.setSuffix(' dB')
         for label,w in [('Low',self.lo),('High',self.hi),('Target',self.target)]: form.addRow(label,w)
+        self.target_line = pg.InfiniteLine(angle=0, pos=self.target.value(),
+                                          pen=pg.mkPen('#679eb5', style=C.Qt.PenStyle.DotLine))
+        self.plots['mag'].addItem(self.target_line, ignoreBounds=True)
+        self.target.valueChanged.connect(self.target_line.setValue)
         self.button(e,'Auto EQ / Preview',self.auto_eq).setObjectName('accent'); self.button(e,'Align 2 traces',self.align); self.button(e,'Clear EQ',self.clear_eq); e.addStretch()
         system=Q.QWidget(); tabs.addTab(system,'System')
         sy=Q.QVBoxLayout(system); sy.setContentsMargins(6,6,6,6); sy.setSpacing(4)
@@ -124,16 +182,27 @@ class Window(Q.QMainWindow):
         self.confirm_pair.toggled.connect(self.clear_analysis)
         for control in (self.lo,self.hi,self.target): control.valueChanged.connect(self.clear_analysis)
         self.set_view('tf')
-        self.timer=C.QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(100); self.refresh(); self.redraw()
+        for smoothing in self.smoothing.values():
+            smoothing.currentIndexChanged.connect(self.redraw)
+        self.plot_coherence.valueChanged.connect(self.redraw)
+        self.show_low_coherence.toggled.connect(self.redraw)
+        self.timer = C.QTimer(self)
+        self.timer.setTimerType(C.Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(16)
+        self.refresh()
+        self.redraw()
 
     def heading(self,text):
         w=Q.QLabel(text); w.setObjectName('heading'); return w
 
     def set_view(self,mode):
         visible={'tf':('phase','mag','coh'),'rta':('rta',),'all':('phase','mag','coh','rta')}[mode]
+        self.visible_plots = visible
         for k,pane in self.panes.items(): pane.setVisible(k in visible)
         self.view_buttons[mode].setChecked(True)
         self.graph_split.setSizes({'tf':[300,380,110,0],'rta':[0,0,0,800],'all':[220,280,100,220]}[mode])
+        self.redraw()
 
     def reset_zoom(self):
         for k,yrange in [('phase',(-180,180)),('mag',(-30,20)),('coh',(0,100)),('rta',(-120,0))]:
@@ -153,9 +222,26 @@ class Window(Q.QMainWindow):
             self.cursor.setText(f'CURSOR    {hz:,.1f} Hz'); return
         j=int(np.clip(np.searchsorted(t.f,hz),0,len(t.f)-1))
         if j>0 and abs(t.f[j-1]-hz)<abs(t.f[j]-hz): j-=1
-        mag=f'{t.mag[j]:+.2f} dB' if t.coh[j]>=.6 else '— dB'
-        ph=t.phase[j] if self.phase_reference is None else (t.phase[j]+360*t.f[j]*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
-        phase=f'{ph:+.1f} °' if t.coh[j]>=.6 else '— °'
+        trace_id = 'live' if t is self.live else next(
+            (f't{i}' for i, trace in enumerate(self.traces) if trace is t), None)
+
+        def plot_value(key, suffix, precision, dim=False):
+            curve = self.curves.get((trace_id, key, 'dim') if dim else (trace_id, key))
+            if curve is None:
+                return None
+            f, y = curve.getOriginalDataset()
+            if not len(f) or not f[0] <= hz <= f[-1]:
+                return None
+            index = min(np.searchsorted(f, hz), len(f) - 1)
+            if index and hz - f[index - 1] < f[index] - hz:
+                index -= 1
+            return f'{y[index]:+.{precision}f} {suffix}' if np.isfinite(y[index]) else None
+
+        mag = plot_value('mag', 'dB', 2)
+        if mag is None:
+            faint_mag = plot_value('mag', 'dB', 2, dim=True)
+            mag = f'{faint_mag} (low coherence)' if faint_mag else '— dB'
+        phase = plot_value('phase', '°', 1) or '— °'
         self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
 
     def update_meters(self,levels=None):
@@ -185,6 +271,20 @@ class Window(Q.QMainWindow):
         except Exception as e: self.status.setText(f'Device scan: {e}')
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
+        outputs = 0
+        if d and self.device.currentText().upper().startswith('ASIO |'):
+            outputs = int(sd.query_devices(d[0])['max_output_channels'])
+        self.noise_output.setMaximum(max(1, outputs))
+        self.noise_output.setEnabled(outputs > 0)
+        self.noise_arm.setEnabled(outputs > 0)
+        self.noise_pair.setEnabled(outputs > 1)
+        if not outputs:
+            self.noise_arm.setChecked(False)
+
+    def set_noise(self, playing):
+        if self.engine is not None and self.noise_play.isEnabled():
+            self.engine.noise_gain = 10 ** (self.noise_level.value() / 20) if playing else 0.
+
     def start(self,demo):
         if self.engine:return
         if self.busy:return self.err('Wait for the current background operation to finish')
@@ -192,7 +292,13 @@ class Window(Q.QMainWindow):
             if not demo and self.device.currentData() is None: raise ValueError('No 2-channel audio device. Connect interface and Refresh.')
             if not demo and self.ref.value()==self.mic.value(): raise ValueError('REF and MIC must differ')
             self.confirm_pair.setChecked(False)
-            eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText())); eng.start(None if demo else self.device.currentData()[0],self.ref.value()-1,self.mic.value()-1,demo); self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.clear_eq()
+            noise_output = self.noise_output.value() - 1 if not demo and self.noise_arm.isChecked() else None
+            eng = AudioEngine(int(self.fs.currentText()), int(self.n.currentText()))
+            eng.start(None if demo else self.device.currentData()[0], self.ref.value()-1,
+                      self.mic.value()-1, demo, noise_output=noise_output,
+                      noise_pair=self.noise_pair.isChecked())
+            self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.clear_eq()
+            self.noise_play.setEnabled(noise_output is not None)
             for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(False)
             self.stop_btn.setEnabled(True); self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
         except Exception as e: self.err(e)
@@ -204,6 +310,9 @@ class Window(Q.QMainWindow):
             except Exception as e: self.err(e)
             self.engine=None
         for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(True)
+        self.noise_play.setChecked(False)
+        self.noise_play.setEnabled(False)
+        self.channels()
         self.stop_btn.setEnabled(False); self.status.setText('Stopped — last trace retained'); self.update_meters()
         if was_running and not valid:
             self.live=None; self.last=None; self.clear_eq()
@@ -224,44 +333,95 @@ class Window(Q.QMainWindow):
                     else:
                         lag,quality=value; self.delay.setValue(lag*1000/e.fs); self.live=None; self.last=None; self.clear_eq(); self.report.setPlainText(f'Delay: {self.delay.value():.3f} ms'+(f' | correlation {quality:.3f}' if quality is not None else ''))
             except queue.Empty: pass
-            if e.stop_event.is_set(): self.stop(); return
+            if e.stop_event.is_set():
+                self.stop()
+                if e.stream_error:
+                    self.status.setText('Audio stream interrupted')
+                    self.report.setPlainText(e.stream_error)
+                return
             self.status.setText(f"{'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
             self.update_meters(e.levels)
             if e.latest is not self.last:
-                self.last=e.latest; self.live=e.latest; self.redraw()
+                self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
         try:
             while True:
                 callback,ok,result=self.jobs.get_nowait(); self.busy=False
                 if ok: callback(result)
                 else: self.err(result)
         except queue.Empty: pass
-    def redraw(self,*_):
+    def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None):
+        bands = self.smoothing[kind].currentData() if kind in self.smoothing else 0
+        phase = kind == 'phase'
+        gated = kind in ('phase', 'mag')
+        threshold = self.plot_coherence.value() / 100
+        if bands and len(frequencies) > 1:
+            log_f = np.log2(frequencies)
+            grid = np.linspace(log_f[0], log_f[-1], 1536)
+            size = max(1, 2 * round(.5 / (bands * (grid[1] - grid[0]))) + 1)
+            finite = np.isfinite(values)
+            weights = np.where(finite, coherence if gated else 1., 0.)
+            weight = uniform_filter1d(np.interp(grid, log_f, weights), size=size)
+            source = np.exp(1j * np.deg2rad(values)) if phase else values
+            sampled = np.interp(grid, log_f, np.where(finite, source, 0) * weights)
+            averaged = uniform_filter1d(sampled, size=size) / np.maximum(weight, 1e-9)
+            valid = weight >= max(1e-6, threshold if gated else 0.)
+            if phase:
+                valid &= np.abs(averaged) >= .2
+            if faint_curve is not None:
+                faint_curve.setData(np.exp2(grid), np.where(weight >= 1e-6, averaged, np.nan))
+            values = np.where(valid, np.angle(averaged, deg=True) if phase else averaged, np.nan)
+            frequencies = np.exp2(grid)
+        elif gated:
+            if faint_curve is not None:
+                faint_curve.setData(frequencies, values)
+            values = np.where(coherence >= threshold, values, np.nan)
+        if phase:
+            values = values.copy()
+            values[1:][np.abs(np.diff(values)) > 180] = np.nan
+        curve.setData(frequencies, values)
+
+    def redraw(self,*_,live_only=False):
         entries=[]
         if self.live is not None: entries.append(('live',self.live))
-        for i,t in enumerate(self.traces):
+        for i,t in enumerate(() if live_only else self.traces):
             item=self.list.item(i)
             if item is not None and item.checkState()==C.Qt.CheckState.Checked: entries.append((f't{i}',t))
         if self.focus_names is not None: entries=[(ident,t) for ident,t in entries if any(t is focus for focus in self.focus_names)]
-        desired=set()
+        desired={key for key in self.curves if live_only and key[0] != 'live'}
         for id,t in entries:
             for k,g in self.plots.items():
+                if k not in self.visible_plots:
+                    continue
                 key=(id,k); desired.add(key); mask=t.f>0; y=getattr(t,k).copy(); y=y*100 if k=='coh' else y
-                if k in ('mag','phase'): y[t.coh<.6]=np.nan
                 if k=='phase':
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
-                    y[1:][np.abs(np.diff(y))>180]=np.nan
-                if key not in self.curves: self.curves[key]=g.plot(pen=pg.mkPen(t.color,width=1.5),connect='finite')
-                self.curves[key].setPen(pg.mkPen(t.color,width=1.5)); self.curves[key].setData(t.f[mask],y[mask])
-        if self.preview:
+                if key not in self.curves:
+                    self.curves[key] = g.plot(pen=pg.mkPen(t.color, width=1.5 if id == 'live' else 1), connect='finite')
+                elif not live_only:
+                    self.curves[key].setPen(pg.mkPen(t.color, width=1.5 if id == 'live' else 1))
+                faint_curve = None
+                if k == 'mag' and self.show_low_coherence.isChecked():
+                    faint_key = (id, k, 'dim')
+                    desired.add(faint_key)
+                    color = pg.mkColor(t.color)
+                    color.setAlpha(100)
+                    if faint_key not in self.curves:
+                        self.curves[faint_key] = g.plot(pen=pg.mkPen(color, width=1), connect='finite')
+                        self.curves[faint_key].setZValue(-1)
+                    elif not live_only:
+                        self.curves[faint_key].setPen(pg.mkPen(color, width=1))
+                    faint_curve = self.curves[faint_key]
+                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask], faint_curve)
+        if self.preview and not live_only:
             t,filters=self.preview; d,ph=eq_curve(t.f,t.fs,filters); mask=t.f>0
             for k,y in [('mag',t.mag+d),('phase',(t.phase+ph+180)%360-180)]:
-                y=y.copy(); y[t.coh<.6]=np.nan
+                if k not in self.visible_plots:
+                    continue
                 if k=='phase':
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
-                    y[1:][np.abs(np.diff(y))>180]=np.nan
                 key=('preview',k); desired.add(key)
                 if key not in self.curves: self.curves[key]=self.plots[k].plot(pen=pg.mkPen('#ffffff',width=2,style=C.Qt.PenStyle.DashLine),connect='finite')
-                self.curves[key].setData(t.f[mask],y[mask])
+                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask])
         for key in set(self.curves)-desired: self.plots[key[1]].removeItem(self.curves.pop(key))
     def add_trace(self,t):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
@@ -372,8 +532,42 @@ class Window(Q.QMainWindow):
             result=advisor.system_report(ts,self.lo.value(),self.hi.value(),self.target.value(),self.environment.currentText(),self.confirm_pair.isChecked())
             self.show_analysis(ts,result)
         except Exception as e: self.err(e)
-    def auto_eq(self): self.system_analysis()
-    def align(self): self.system_analysis()
+    def auto_eq(self):
+        try:
+            traces = self.selected_system()
+            if len(traces) != 1:
+                raise ValueError('Select one trace for EQ preview.')
+            trace = traces[0]
+            result = advisor.trace_report(trace, self.lo.value(), self.hi.value(),
+                                          self.target.value(), self.environment.currentText())
+            self.show_analysis([trace], {'traces': [result], 'pairs': []})
+            lines = [trace.name, result['status']]
+            lines.extend(f"{p['frequency']:g} Hz   {p['gain']:+g} dB   Q {p['q']:g}"
+                         for p in result['filters'])
+            self.report.setPlainText('\n'.join(lines))
+        except Exception as e: self.err(e)
+
+    def align(self):
+        try:
+            traces = self.selected_system()
+            if len(traces) != 2:
+                raise ValueError('Ctrl-select two captures and confirm the shared measurement setup in System.')
+            result = advisor.system_report(traces, self.lo.value(), self.hi.value(), self.target.value(),
+                                           self.environment.currentText(), self.confirm_pair.isChecked())
+            self.show_analysis(traces, result)
+            self.preview = None
+            self.filters = []
+            self.redraw()
+            pair = result['pairs'][0]
+            lines = [f"{pair['a']} / {pair['b']}", pair['status']]
+            if 'focus_hz' in pair:
+                lo, hi = pair['focus_hz']
+                lines.extend([f"Crossover: {lo:g}–{hi:g} Hz",
+                              f"Add delay: A {pair['delay_a_ms']:g} ms / B {pair['delay_b_ms']:g} ms",
+                              'B polarity: invert' if pair['invert_b'] else 'B polarity: normal',
+                              'Verify by measuring the combined response.'])
+            self.report.setPlainText('\n'.join(lines))
+        except Exception as e: self.err(e)
     def job(self,fn,callback):
         if self.busy:return self.err('Another background operation is running')
         self.busy=True

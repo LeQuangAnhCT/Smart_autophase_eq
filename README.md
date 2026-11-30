@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.3.0 — preview
+# Smart AutoPhase EQ v0.4.4 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.3.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.4.4-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -13,14 +13,18 @@ Tải file `SmartAutoPhaseEQ-0.3.0-x64-Setup.exe` tại [GitHub Releases](https:
 6. Save/Open lưu trace NPZ; Export CSV xuất dữ liệu trace. Tên/màu trace có thể lưu (màu gán tự động). AI Analyze nhập API key và model hỗ trợ Chat Completions; xác nhận gửi dữ liệu đã lấy mẫu và tên trace tới OpenAI. Key chỉ trong RAM; phí API riêng. Không cần API để đo hoặc tối ưu cục bộ.
 
 ## Driver Manager
+Để phát pink noise từ ứng dụng, chọn thiết bị ASIO, bật **Enable ASIO pink noise**, chọn **Noise output** rồi bấm **Run**. Luồng bắt đầu ở trạng thái im lặng. Bấm **Pink Noise** để phát hoặc tắt. Mức mặc định là −40 dBFS peak. Hạ mức trên ampli hoặc loa trước khi bật và tăng dần theo nhu cầu. REF vẫn lấy tín hiệu từ ngõ vào đã chọn, nên cần định tuyến loopback hoặc nối line output vào line input phù hợp nếu muốn đo transfer function.
+
+Nếu nối **Output 1 → Input 1** làm tham chiếu và **Output 2 → loa**, chọn **Noise output 2** và bật **Also send to paired output (REF loopback)** trước khi bấm **Run**. Khi đó cả hai output nhận cùng tín hiệu.
+
 - Refresh liệt kê thiết bị 2 input trở lên, host API và số kênh; ưu tiên ASIO, WASAPI. Inventory dùng PnP, driver provider/version/signature và registry ASIO 64-bit. Driver chưa nhận diện đúng class MEDIA có thể không xuất hiện.
 - Drivers > Scan updates: Windows Update Agent quét driver áp dụng được, lọc class MEDIA và Hardware/Compatible ID của thiết bị đang kết nối. Chọn bản cập nhật để download tự động vào cache WUA. Không cài ngầm, không chấp nhận EULA thay người dùng, không tải từ site bên thứ ba. Dùng Windows Update Optional Updates để xem/cài. Có thể cần quyền admin hoặc policy cho phép WUA. Nếu PowerShell bị policy chặn, dùng Windows Update/Device Manager; không tắt policy.
 - ASIO riêng của hãng có thể không có trên Windows Update. Tải installer ký số từ trang chính hãng đúng model. Không có cơ sở dữ liệu vendor đầy đủ trong v0.1.
 - Không cập nhật driver khi đang đo. Nếu đang chạy tác vụ scan/download, hãy để hoàn thành trước khi bắt đầu phép đo. Sau khi cài driver, đóng/mở app hoặc restart Windows nếu cần.
 
 ## Giới hạn và kiểm thử
-- DSP H1 transfer function, exponential spectral averaging, coherence, integer-sample cross-correlation delay ±500 ms; phase đã bù delay. Chưa có fractional delay, delay tracking, octave smoothing, calibration, impulse plot hoặc generator ra thiết bị. RTA là mức FFT bin dBFS, không phải calibrated SPL. Phase/EQ không được xem là căn chỉnh chính xác nếu coherence thấp, clipping, input clock khác nhau hoặc phản xạ mạnh.
-- Giao diện cập nhật khoảng 10 Hz; Python callback có copy/queue giới hạn; không bảo đảm hard real-time. Chưa benchmark phần cứng Windows/driver thật hoặc so sánh Smaart; driver WUA và API chưa kiểm thử trực tiếp.
+- DSP H1 transfer function, exponential spectral averaging, coherence và bù delay theo mẫu nguyên ±500 ms. **EQ / Phase** có làm mượt đồ thị theo phân số octave, đường target, xem trước PEQ và căn delay/polarity cho hai trace. Làm mượt chỉ ảnh hưởng hiển thị. RTA hiển thị mức FFT bin dBFS. Chưa có fractional delay, delay tracking, calibration hoặc impulse plot.
+- Giao diện dùng timer 16 ms để hướng tới 60 FPS. Đường live chỉ vẽ lại khi có kết quả FFT mới, tốc độ phụ thuộc kích thước FFT và sample rate. Chưa benchmark FPS trên phần cứng thật.
 - `python -m unittest discover -s tests -v` chạy test delay +/-600 samples, transfer gain/phase/coherence qua ring wrap, PEQ và pair alignment, lưu/mở.
 - CI Windows chạy test và khởi tạo UI offscreen. Workflow build installer EXE chưa ký số và kiểm tra khởi chạy Demo, cài đặt/gỡ cài đặt trên Windows.
 
