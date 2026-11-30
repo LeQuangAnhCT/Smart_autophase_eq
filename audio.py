@@ -195,6 +195,12 @@ class AudioEngine:
                             elif lag < -round(self.fs*.0002): self.results.put(('negative_delay',(lag,q)))
                             else: self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
                         elif cmd=='delay': self.dsp.set_delay(arg); self.latest=None; self.frames=0; self.results.put(('delay',(arg,None)))
+                        elif cmd=='cross_reset':
+                            # Discard pre-switch samples and FFT history, preserve reference delay.
+                            for _ in range(self.blocks.maxsize):
+                                try: self.blocks.get_nowait()
+                                except queue.Empty: break
+                            self.dsp.clear(); self.latest=None; self.frames=0; self.results.put(('cross_reset',None))
                         elif cmd=='reset': self.dsp.reset_average(); self.latest=None; self.frames=0
                         elif cmd=='average':
                             self.dsp.average_depth=max(4,min(32,int(arg))); self.dsp.reset_average(); self.latest=None; self.frames=0; self.results.put(('average',None))
