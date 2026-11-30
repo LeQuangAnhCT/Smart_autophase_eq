@@ -10,31 +10,142 @@ import storage, drivers, ai
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
-        super().__init__(); self.setWindowTitle('Smart AutoPhase EQ  |  v0.1.0'); self.resize(1450,850)
+        super().__init__()
+        self.setWindowTitle('Smart AutoPhase EQ | v0.2.0')
+        self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
-        root=Q.QWidget(); self.setCentralWidget(root); outer=Q.QVBoxLayout(root); bar=Q.QHBoxLayout(); outer.addLayout(bar)
-        self.device=Q.QComboBox(); self.device.setMinimumWidth(260); bar.addWidget(self.device,1)
+        root=Q.QWidget(); self.setCentralWidget(root)
+        outer=Q.QVBoxLayout(root); outer.setContentsMargins(5,5,5,5); outer.setSpacing(4)
+        bar=Q.QHBoxLayout(); bar.setSpacing(4); outer.addLayout(bar)
+        brand=self.heading('SMART AUTOPHASE EQ'); bar.addWidget(brand); bar.addSpacing(10)
+        self.views=Q.QButtonGroup(self); self.view_buttons={}
+        for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
+            b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
+            b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
+        bar.addStretch()
+        self.run_btn=self.button(bar,'Run',lambda:self.start(False)); self.run_btn.setObjectName('run')
+        self.demo_btn=self.button(bar,'Demo',lambda:self.start(True))
+        self.stop_btn=self.button(bar,'Stop',self.stop); self.stop_btn.setObjectName('stop'); self.stop_btn.setEnabled(False)
+
+        split=Q.QSplitter(C.Qt.Orientation.Horizontal); split.setChildrenCollapsible(False); outer.addWidget(split,1)
+        left=Q.QFrame(); left.setObjectName('panel'); left.setMinimumWidth(150)
+        l=Q.QVBoxLayout(left); l.setContentsMargins(6,6,6,6); l.setSpacing(4)
+        l.addWidget(self.heading('DATA BAR'))
+        self.list=Q.QListWidget(); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
+        hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
+        self.button(l,'Capture',self.capture).setObjectName('accent')
+        b=Q.QHBoxLayout(); l.addLayout(b); self.button(b,'Rename',self.rename); self.button(b,'Delete',self.delete)
+        l.addWidget(self.heading('SESSION'))
+        b=Q.QHBoxLayout(); l.addLayout(b); self.button(b,'Open',self.load); self.button(b,'Save',self.save)
+        self.button(l,'Export CSV',self.export); split.addWidget(left)
+
+        center=Q.QWidget(); center.setMinimumWidth(380)
+        p=Q.QVBoxLayout(center); p.setContentsMargins(0,0,0,0); p.setSpacing(3)
+        self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
+        self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
+        self.plots={}; self.curves={}; self.panes={}
+        frequencies=[20,31.5,63,125,250,500,1000,2000,4000,8000,16000,20000]
+        ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
+        for k,title,unit,yrange in [('phase','PHASE','°',(-180,180)),('mag','MAGNITUDE','dB',(-30,20)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
+            pane=Q.QFrame(); pane.setObjectName('plotPanel')
+            v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0); v.addWidget(self.heading(title))
+            g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
+            g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.23)
+            g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
+            axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks])
+            for axis_name in ('left','bottom'):
+                ax=g.getAxis(axis_name); ax.setPen(pg.mkPen('#666666')); ax.setTextPen(pg.mkPen('#c7c7c7'))
+            g.getAxis('left').setWidth(54); g.getPlotItem().hideButtons()
+            g.scene().sigMouseMoved.connect(lambda pos,key=k:self.read_cursor(key,pos))
+            v.addWidget(g,1); self.graph_split.addWidget(pane); self.plots[k]=g; self.panes[k]=pane
+        self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
+        split.addWidget(center)
+
+        right=Q.QFrame(); right.setObjectName('panel'); right.setMinimumWidth(255)
+        s=Q.QVBoxLayout(right); s.setContentsMargins(6,6,6,6); s.setSpacing(5)
+        s.addWidget(self.heading('CONTROL BAR / LIVE'))
+        self.meters=[]; self.levels=[]
+        for name in ('REF','MIC'):
+            b=Q.QHBoxLayout(); s.addLayout(b); b.addWidget(Q.QLabel(name))
+            meter=Q.QProgressBar(); meter.setRange(0,600); meter.setTextVisible(False); meter.setFixedHeight(9); b.addWidget(meter,1); self.meters.append(meter)
+            label=Q.QLabel('— dBFS'); label.setObjectName('level'); label.setMinimumWidth(65); b.addWidget(label); self.levels.append(label)
+        tabs=Q.QTabWidget(); s.addWidget(tabs,2)
+        measure=Q.QWidget(); tabs.addTab(measure,'Measure')
+        m=Q.QVBoxLayout(measure); m.setContentsMargins(6,6,6,6); m.setSpacing(4)
+        m.addWidget(self.heading('INPUT DEVICE'))
+        self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
+        self.refresh_btn=self.button(m,'Refresh devices',self.refresh)
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
-        for label,w in [('REF',self.ref),('MIC',self.mic)]: bar.addWidget(Q.QLabel(label)); bar.addWidget(w)
-        self.fs=Q.QComboBox(); self.fs.addItems(['48000','44100','96000']); self.n=Q.QComboBox(); self.n.addItems(['32768','65536','16384','8192','4096','131072']); bar.addWidget(self.fs); bar.addWidget(self.n)
+        self.fs=Q.QComboBox(); self.fs.addItems(['48000','44100','96000']); self.n=Q.QComboBox(); self.n.addItems(['32768','65536','16384','8192','4096','131072'])
+        form=Q.QFormLayout(); m.addLayout(form)
+        for label,w in [('Reference',self.ref),('Measurement',self.mic),('Sample rate',self.fs),('FFT size',self.n)]: form.addRow(label,w)
         self.controls=[self.device,self.ref,self.mic,self.fs,self.n]
-        self.refresh_btn=self.button(bar,'Refresh',self.refresh); self.run_btn=self.button(bar,'Run',lambda:self.start(False)); self.demo_btn=self.button(bar,'Demo',lambda:self.start(True)); self.stop_btn=self.button(bar,'Stop',self.stop); self.stop_btn.setEnabled(False)
-        self.button(bar,'Find Delay',self.find); self.button(bar,'Drivers',self.driver_dialog)
-        row=Q.QHBoxLayout(); outer.addLayout(row); self.status=Q.QLabel('Stopped'); row.addWidget(self.status,1); self.delay=Q.QDoubleSpinBox(); self.delay.setRange(-500,500); self.delay.setDecimals(3); self.delay.setSuffix(' ms'); row.addWidget(Q.QLabel('Measurement compensation')); row.addWidget(self.delay); self.button(row,'Set delay',self.set_delay)
-        split=Q.QSplitter(); outer.addWidget(split,1); plots=Q.QWidget(); p=Q.QVBoxLayout(plots); p.setContentsMargins(0,0,0,0); self.plots={}; self.curves={}
-        for k,title,unit,yrange in [('mag','Transfer function / Magnitude','dB',(-30,20)),('phase','Phase','°',(-180,180)),('coh','Coherence','%',(0,100)),('rta','RTA — FFT bin level','dBFS',(-120,0))]:
-            g=pg.PlotWidget(title=title); g.setBackground('#101820'); g.setLogMode(x=True,y=False); g.setLabel('left',unit); g.setLabel('bottom','Hz'); g.showGrid(x=True,y=True,alpha=.22); g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0); p.addWidget(g,1); self.plots[k]=g
-            if k!='mag': g.setXLink(self.plots['mag'])
-        split.addWidget(plots); side=Q.QWidget(); s=Q.QVBoxLayout(side); split.addWidget(side); split.setSizes([1050,400]); side.setMinimumWidth(310)
-        s.addWidget(Q.QLabel('MEASUREMENTS')); self.list=Q.QListWidget(); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); s.addWidget(self.list,1)
-        b=Q.QHBoxLayout(); s.addLayout(b); self.button(b,'Capture',self.capture); self.button(b,'Rename',self.rename); self.button(b,'Delete',self.delete)
-        b=Q.QHBoxLayout(); s.addLayout(b); self.button(b,'Save',self.save); self.button(b,'Open',self.load); self.button(b,'Export CSV',self.export)
-        form=Q.QFormLayout(); s.addLayout(form); self.lo=Q.QDoubleSpinBox(); self.lo.setRange(20,20000); self.lo.setValue(80); self.hi=Q.QDoubleSpinBox(); self.hi.setRange(20,20000); self.hi.setValue(12000); self.target=Q.QDoubleSpinBox(); self.target.setRange(-40,40); self.target.setValue(0)
-        for label,w in [('Low Hz',self.lo),('High Hz',self.hi),('Target dB',self.target)]: form.addRow(label,w)
-        b=Q.QHBoxLayout(); s.addLayout(b); self.button(b,'Auto EQ',self.auto_eq); self.button(b,'Align 2 traces',self.align); self.button(b,'Clear EQ',self.clear_eq)
-        self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); s.addWidget(self.report,1)
-        self.key=Q.QLineEdit(); self.key.setEchoMode(Q.QLineEdit.EchoMode.Password); self.key.setPlaceholderText('OpenAI API key (session only)'); s.addWidget(self.key); self.model=Q.QLineEdit('gpt-4.1-mini'); s.addWidget(self.model); self.button(s,'AI Analyze (send measurement data)',self.ai_analysis)
+        m.addWidget(self.heading('MEASUREMENT DELAY'))
+        self.delay=Q.QDoubleSpinBox(); self.delay.setRange(-500,500); self.delay.setDecimals(3); self.delay.setSuffix(' ms'); m.addWidget(self.delay)
+        b=Q.QHBoxLayout(); m.addLayout(b); self.button(b,'Find Delay',self.find); self.button(b,'Set delay',self.set_delay)
+        self.button(m,'Driver Manager',self.driver_dialog); m.addStretch()
+
+        eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
+        e=Q.QVBoxLayout(eq); e.setContentsMargins(6,6,6,6); e.setSpacing(5); e.addWidget(self.heading('TARGET / CROSSOVER'))
+        form=Q.QFormLayout(); e.addLayout(form)
+        self.lo=Q.QDoubleSpinBox(); self.lo.setRange(20,20000); self.lo.setValue(80); self.lo.setSuffix(' Hz')
+        self.hi=Q.QDoubleSpinBox(); self.hi.setRange(20,20000); self.hi.setValue(12000); self.hi.setSuffix(' Hz')
+        self.target=Q.QDoubleSpinBox(); self.target.setRange(-40,40); self.target.setValue(0); self.target.setSuffix(' dB')
+        for label,w in [('Low',self.lo),('High',self.hi),('Target',self.target)]: form.addRow(label,w)
+        self.button(e,'Auto EQ / Preview',self.auto_eq).setObjectName('accent'); self.button(e,'Align 2 traces',self.align); self.button(e,'Clear EQ',self.clear_eq); e.addStretch()
+        ai_tab=Q.QWidget(); tabs.addTab(ai_tab,'AI')
+        a=Q.QVBoxLayout(ai_tab); a.setContentsMargins(6,6,6,6); a.addWidget(self.heading('AI ANALYSIS'))
+        self.key=Q.QLineEdit(); self.key.setEchoMode(Q.QLineEdit.EchoMode.Password); self.key.setPlaceholderText('OpenAI API key (session only)'); a.addWidget(self.key)
+        self.model=Q.QLineEdit('gpt-4.1-mini'); a.addWidget(Q.QLabel('Model')); a.addWidget(self.model); self.button(a,'Analyze selected trace',self.ai_analysis); a.addStretch()
+        s.addWidget(self.heading('RESULT / LOG')); self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(70); s.addWidget(self.report,1)
+        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([175,1040,285])
+
+        footer=Q.QHBoxLayout(); outer.addLayout(footer)
+        self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); footer.addWidget(self.status,1)
+        self.button(footer,'Reset zoom',self.reset_zoom)
+        for label,panel in [('Data bar',left),('Control bar',right)]:
+            b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
+        self.set_view('tf')
         self.timer=C.QTimer(self); self.timer.timeout.connect(self.tick); self.timer.start(100); self.refresh(); self.redraw()
+
+    def heading(self,text):
+        w=Q.QLabel(text); w.setObjectName('heading'); return w
+
+    def set_view(self,mode):
+        visible={'tf':('phase','mag','coh'),'rta':('rta',),'all':('phase','mag','coh','rta')}[mode]
+        for k,pane in self.panes.items(): pane.setVisible(k in visible)
+        self.view_buttons[mode].setChecked(True)
+        self.graph_split.setSizes({'tf':[300,380,110,0],'rta':[0,0,0,800],'all':[220,280,100,220]}[mode])
+
+    def reset_zoom(self):
+        for k,yrange in [('phase',(-180,180)),('mag',(-30,20)),('coh',(0,100)),('rta',(-120,0))]:
+            g=self.plots[k]; g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
+
+    def read_cursor(self,k,pos):
+        g=self.plots[k]; vb=g.getViewBox()
+        if not vb.sceneBoundingRect().contains(pos): return
+        x=vb.mapSceneToView(pos).x()
+        if not np.isfinite(x) or not 0<=x<=5: return
+        hz=10**x
+        if not 20<=hz<=20000: return
+        t=self.live
+        i=self.list.currentRow()
+        if t is None and 0<=i<len(self.traces): t=self.traces[i]
+        if t is None or len(t.f)==0:
+            self.cursor.setText(f'CURSOR    {hz:,.1f} Hz'); return
+        j=int(np.clip(np.searchsorted(t.f,hz),0,len(t.f)-1))
+        if j>0 and abs(t.f[j-1]-hz)<abs(t.f[j]-hz): j-=1
+        mag=f'{t.mag[j]:+.2f} dB' if t.coh[j]>=.6 else '— dB'
+        phase=f'{t.phase[j]:+.1f} °' if t.coh[j]>=.6 else '— °'
+        self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {t.rta[j]:.1f} dBFS' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
+
+    def update_meters(self,levels=None):
+        for i,meter in enumerate(self.meters):
+            value=float(levels[i]) if levels is not None else float('-inf')
+            finite=np.isfinite(value)
+            meter.setValue(int(np.clip((value+60)*10,0,600)) if finite else 0)
+            self.levels[i].setText(f'{value:.1f} dBFS' if finite else '— dBFS')
+
     def button(self,layout,label,fn):
         b=Q.QPushButton(label); b.clicked.connect(fn); layout.addWidget(b); return b
     def err(self,e): Q.QMessageBox.warning(self,'Smart AutoPhase EQ',str(e))
@@ -71,7 +182,7 @@ class Window(Q.QMainWindow):
             except Exception as e: self.err(e)
             self.engine=None
         for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(True)
-        self.stop_btn.setEnabled(False); self.status.setText('Stopped — last trace retained')
+        self.stop_btn.setEnabled(False); self.status.setText('Stopped — last trace retained'); self.update_meters()
     def find(self):
         if not self.engine: return self.err('Start measurement first')
         self.engine.commands.put(('find',None))
@@ -90,6 +201,7 @@ class Window(Q.QMainWindow):
             except queue.Empty: pass
             if e.stop_event.is_set(): self.stop(); return
             self.status.setText(f"{'DEMO' if self.demo else 'LIVE'} | REF {e.levels[0]:.1f} dBFS | MIC {e.levels[1]:.1f} dBFS | frames {e.frames} | gaps {e.dropped}"+(' | CLIP!' if e.clipping else ''))
+            self.update_meters(e.levels)
             if e.latest is not self.last:
                 self.last=e.latest; self.live=e.latest; self.redraw()
         try:
@@ -199,5 +311,34 @@ class Window(Q.QMainWindow):
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
     def closeEvent(self,event):self.stop(); event.accept()
 
+STYLE = """
+QWidget { background:#242424; color:#e1e1e1; font-family:'Segoe UI'; font-size:12px; }
+QFrame#panel { background:#191919; border:1px solid #464646; }
+QFrame#plotPanel { background:#000; border:1px solid #444; }
+QLabel { background:transparent; }
+QLabel#heading { background:#303030; color:#ddd; padding:4px 6px; font-size:11px; font-weight:bold; }
+QLabel#muted { color:#aaa; font-size:11px; }
+QLabel#level { color:#a5e5a5; font-family:Consolas; font-size:11px; }
+QLabel#cursor { background:#101010; border:1px solid #444; color:#a5ef99; font-family:Consolas; font-size:15px; padding:5px; }
+QPushButton { background:#363636; border:1px solid #5b5b5b; border-radius:2px; padding:4px 7px; min-height:16px; }
+QPushButton:hover { background:#484848; }
+QPushButton:checked, QPushButton:pressed { background:#384c38; border-color:#8aa684; color:#d1f2c8; }
+QPushButton:disabled { background:#292929; color:#777; border-color:#393939; }
+QPushButton#run:enabled, QPushButton#accent { background:#345333; border-color:#73946b; color:#d1f2c8; }
+QPushButton#stop:enabled { background:#613737; border-color:#a06060; color:#ffd5d5; }
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QPlainTextEdit { background:#101010; border:1px solid #515151; padding:3px; selection-background-color:#3b5139; }
+QListWidget::item { padding:4px; }
+QListWidget::item:selected { background:#394a36; }
+QTabWidget::pane { border:1px solid #515151; }
+QTabBar::tab { background:#303030; border:1px solid #515151; padding:5px 7px; }
+QTabBar::tab:selected { background:#161616; color:#b9e8b2; border-bottom:2px solid #83ac79; }
+QProgressBar { background:#080808; border:1px solid #444; border-radius:1px; }
+QProgressBar::chunk { background:#6dbb51; }
+QSplitter::handle { background:#353535; }
+QSplitter::handle:hover { background:#696969; }
+QToolTip { background:#242424; color:#eee; border:1px solid #777; }
+"""
+
 if __name__=='__main__':
-    app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet('QWidget{background:#1a222c;color:#dce6ef;font-size:12px} QPushButton{background:#304354;border:1px solid #465b6d;padding:6px;border-radius:4px} QPushButton:hover{background:#3b5967} QPushButton:disabled{color:#778491} QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget,QPlainTextEdit{background:#101820;border:1px solid #374653;padding:4px}'); w=Window(); w.show(); sys.exit(app.exec())
+    app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(STYLE)
+    w=Window(); w.show(); sys.exit(app.exec())
