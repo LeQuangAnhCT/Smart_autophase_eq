@@ -50,3 +50,42 @@ def break_phase_wrap(values):
     y=np.asarray(values,dtype=float).copy()
     y[1:][np.abs(np.diff(y))>180]=np.nan
     return y
+
+
+class RenderTransition:
+    """Interpolate presentation frames only, never measurement or capture data."""
+    def __init__(self, duration=.20):
+        self.duration=duration
+        self.entries={}
+    def clear(self):
+        self.entries.clear()
+    def submit(self,key,curve,f,y,now,phase=False):
+        f=np.asarray(f); y=np.asarray(y)
+        old=self.entries.get(key)
+        if old is not None and old[0] is curve and np.array_equal(old[1],f):
+            start=self.value(old,now)
+        else:
+            start=y.copy()
+        valid=np.isfinite(y)
+        start=np.where(valid & np.isfinite(start),start,y)
+        self.entries[key]=(curve,f,start,y.copy(),now,phase)
+    def value(self,entry,now):
+        _,f,start,target,t,phase=entry
+        a=float(np.clip((now-t)/self.duration,0,1))
+        a=a*a*(3-2*a)
+        if a>=1:return target.copy()
+        if phase:
+            delta=(target-start+180)%360-180
+            return (start+a*delta+180)%360-180
+        return start+a*(target-start)
+    def draw(self,now,active_curves):
+        for key,entry in list(self.entries.items()):
+            curve,f,_,_,t,phase=entry
+            if active_curves.get(key) is not curve:
+                del self.entries[key]; continue
+            values=self.value(entry,now)
+            curve.setData(f,break_phase_wrap(values) if phase else values)
+            # Keep the settled endpoint for the next transition, but don't
+            # schedule redundant repaints: caller invokes draw only if moving.
+    def moving(self,now):
+        return any(now-entry[4]<=self.duration+.04 for entry in self.entries.values())
