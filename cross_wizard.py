@@ -3,7 +3,8 @@ import numpy as np
 from PySide6 import QtWidgets as Q, QtCore as C
 import pyqtgraph as pg
 from display_processing import break_phase_wrap
-from auto_cross import analyze, RCF_MODELS, TARGETS
+from auto_cross import analyze, RCF_MODELS, TARGETS, complex_samples
+from dsp import eq_curve
 import advisor
 
 class CrossWizard(Q.QDialog):
@@ -124,6 +125,7 @@ class CrossWizard(Q.QDialog):
         e=self.w.engine; self.noise.setText('Pink Noise ON' if self.w.noise_play.isChecked() else 'Pink Noise OFF')
         self.run.setText('Stop' if self.w.audio_state=='running' else 'Start')
         self.noise.setEnabled(self.w.noise_play.isEnabled())
+        self.mode.setEnabled(not bool(self.pending)); self.reset.setEnabled(not bool(self.pending)); self.back.setEnabled(not bool(self.pending) and self.step>0)
         if not self.pending:return
         if e is not self.engine or e is None or e.input_epoch!=self.epoch or e.stop_event.is_set() or self.w.held:
             self.fail('Mất kết nối hoặc dữ liệu gián đoạn. Làm lại phép đo.');return
@@ -158,6 +160,20 @@ class CrossWizard(Q.QDialog):
             lines.append('PEQ '+role+' — '+r['status'])
             for p in r['filters']:lines.append(f"  {p['frequency']} Hz | {p['gain']:+g} dB | Q {p['q']}")
         lines.append('Chỉ đề xuất. Kiểm tra giới hạn loa, đo lại sau khi chỉnh DSP. 3-Way: delay từng cặp không phải nghiệm chung.')
+        f=np.geomspace(20,min(20000,min(t.fs for t in self.traces.values())*.45),1200)
+        h=[]; corrected=[]; valid=[]
+        for role,t in self.traces.items():
+            x,m,c,v=complex_samples(t,f,.8)
+            filters=self.result['eq'][role]['filters']
+            dm,dp=eq_curve(f,t.fs,filters)
+            h.append(x); corrected.append(x*10**(dm/20)*np.exp(1j*np.deg2rad(dp))); valid.append(v)
+            self.mag.plot(f,np.where(v,m+dm,np.nan),pen=pg.mkPen(t.color,width=1,style=C.Qt.PenStyle.DashLine),name=role+' PEQ',connect='finite')
+        # Only show sum where every component is reliable, not an invented missing response.
+        good=np.logical_and.reduce(valid)
+        for values,color,label in ((h,'#e5edf1','Tổng dự kiến'),(corrected,'#78dcb5','Tổng + PEQ')):
+            total=20*np.log10(np.maximum(abs(np.sum(values,axis=0)),1e-12))
+            self.mag.plot(f,np.where(good,total,np.nan),pen=pg.mkPen(color,width=1.5),name=label,connect='finite')
+        lines.append('Đường nét đứt: PEQ dự kiến. Tổng chỉ vẽ tại vùng tất cả đường đo đủ coherence.')
         self.report.setPlainText('\n'.join(lines))
     def closeEvent(self,event):
         self.pending=None; self.action.setEnabled(True)
