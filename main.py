@@ -10,6 +10,7 @@ import storage, drivers, ai, advisor, device_detection
 from diagnostics import impulse_preview
 from display_processing import DisplayAverage, split_confidence, break_phase_wrap
 from spectrum_processing import spectrum_values, spectrum_history_row
+from ui_theme import style_plot, STYLE as MODERN_STYLE
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
@@ -119,6 +120,7 @@ class Window(Q.QMainWindow):
             for axis_name in ('left','bottom'):
                 ax=g.getAxis(axis_name); ax.setPen(pg.mkPen('#666666')); ax.setTextPen(pg.mkPen('#c7c7c7'))
             g.getAxis('left').setWidth(54); g.getPlotItem().hideButtons()
+            style_plot(g, k)
             g.setLabel('bottom','Frequency (Hz)'); g.getAxis('bottom').enableAutoSIPrefix(False)
             g.scene().sigMouseMoved.connect(lambda pos,key=k:self.read_cursor(key,pos))
             v.addWidget(g,1); self.graph_split.addWidget(pane); self.plots[k]=g; self.panes[k]=pane
@@ -126,6 +128,7 @@ class Window(Q.QMainWindow):
         impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
         il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
         self.impulse=pg.PlotWidget(); self.impulse.setBackground('#000000'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
+        style_plot(self.impulse, 'impulse')
         self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
         self.graph_split.insertWidget(0,impulse_pane); self.impulse_pane=impulse_pane
         mag=self.plots['mag'].getPlotItem(); mag.showAxis('right'); mag.getAxis('right').setLabel('Coherence (%)'); mag.getAxis('right').setWidth(54)
@@ -1098,7 +1101,7 @@ QFrame#controlStrip QProgressBar::chunk { background:#40ba35; }
 """
 
 if __name__=='__main__':
-    app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(STYLE)
+    app=Q.QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(MODERN_STYLE)
     app.setApplicationName('Smart AutoPhase EQ')
     log_dir=Path(C.QStandardPaths.writableLocation(C.QStandardPaths.StandardLocation.AppLocalDataLocation)); log_dir.mkdir(parents=True,exist_ok=True)
     from logging.handlers import RotatingFileHandler
