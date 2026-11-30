@@ -13,7 +13,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.0')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.1')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -212,9 +212,12 @@ class Window(Q.QMainWindow):
             safe=Q.QLabel('Safe audio mode · ASIO disabled'); safe.setWordWrap(True); m.addWidget(safe)
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
         form=Q.QFormLayout(); m.addLayout(form)
-        for label,w in [('Reference',self.ref),('Measurement',self.mic)]: form.addRow(label,w)
+        for label,w in [('Reference (electrical loopback)',self.ref),('Measurement (microphone)',self.mic)]: form.addRow(label,w)
+        self.swap_btn=self.button(m,'Swap REF / MIC',self.swap_channels)
+        self.route_btn=self.button(m,'Check routing / delay (no change)',self.check_routing); self.route_btn.setEnabled(False)
+        self.route_note=Q.QLabel('REF = electrical stimulus; MIC = measured response. Compare the physical input numbers with Smaart.'); self.route_note.setWordWrap(True); m.addWidget(self.route_note)
         self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)'); m.addWidget(self.noise_pair)
-        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device]
+        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn]
         self.output_device.currentIndexChanged.connect(self.output_channels)
         self.noise_arm.toggled.connect(self.output_channels)
         routing_note=Q.QLabel('Set output and level in the Signal Generator control strip. Stop before changing routing.'); routing_note.setWordWrap(True); m.addWidget(routing_note)
@@ -236,7 +239,7 @@ class Window(Q.QMainWindow):
         sy.addWidget(self.heading('SYSTEM ANALYSIS'))
         self.environment=Q.QComboBox(); self.environment.addItems(list(advisor.PROFILES)); sy.addWidget(self.environment)
         self.confirm_pair=Q.QCheckBox('Same mic / reference / gain / clock'); sy.addWidget(self.confirm_pair)
-        self.auto_review=Q.QCheckBox('Analyze after capture / stop'); self.auto_review.setChecked(True); sy.addWidget(self.auto_review)
+        self.auto_review=Q.QCheckBox('Analyze after capture / stop'); self.auto_review.setChecked(False); sy.addWidget(self.auto_review)
         self.button(sy,'Analyze selected (1–8)',self.system_analysis).setObjectName('accent')
         self.button(sy,'Clear highlights',self.clear_analysis)
         legend=Q.QLabel('Phase: green aligned, amber attention, red cancellation risk. Mag: amber peak, purple dip, gray low coherence.'); legend.setWordWrap(True); sy.addWidget(legend)
@@ -514,7 +517,7 @@ class Window(Q.QMainWindow):
         if idle: self.channels()
         running=self.audio_state=='running'
         self.stop_btn.setEnabled(running); self.engine_play.setEnabled(idle)
-        self.hold_btn.setEnabled(running); self.track_btn.setEnabled(running and not self.held)
+        self.hold_btn.setEnabled(running); self.track_btn.setEnabled(running and not self.held); self.route_btn.setEnabled(running and not self.held)
         self.average.setEnabled(not self.held and self.audio_state in ('idle','running'))
         for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn,self.delay): w.setEnabled(running and not self.held)
         self.noise_play.setEnabled(running and not self.held and self.engine is not None and getattr(self.engine,'generator_available',False))
@@ -538,7 +541,8 @@ class Window(Q.QMainWindow):
             noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() and output else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
             eng.dsp.average_depth=int(self.average.currentText()); self.clear_peak(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
-            logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None)
+            logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s REF=%s MIC=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None,self.ref.value(),self.mic.value())
+            self.route_note.setText(f'REF input {self.ref.value()} / MIC input {self.mic.value()}. Run Check routing with broadband signal present.')
             eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked(),output_device=output[0] if noise_output is not None else None)
             if eng.stream is not None: logging.info('Opened stream: sample rate=%s latency=%s',eng.stream.samplerate,eng.stream.latency)
             self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
@@ -584,6 +588,14 @@ class Window(Q.QMainWindow):
         try: self.engine.commands.put_nowait((kind,value))
         except queue.Full: self.status.setText('Measurement command busy')
 
+    def swap_channels(self):
+        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return
+        a,b=self.ref.value(),self.mic.value(); self.ref.setValue(b); self.mic.setValue(a)
+        self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
+        self.route_note.setText(f'REF = input {b}; MIC = input {a}. Verify cables before Run. Saved traces are unchanged.')
+
+    def check_routing(self): self.audio_command('route')
+
     def find(self): self.audio_command('find')
     def set_delay(self):
         if self.engine: self.audio_command('delay',round(self.delay.value()*self.engine.fs/1000))
@@ -604,6 +616,13 @@ class Window(Q.QMainWindow):
                     if kind=='error': logging.error('Audio: %s',value); self.report.setPlainText(str(value))
                     elif kind=='track_status': self.track_btn.setToolTip(str(value))
                     elif kind=='average': self.last=None; self.live=None; self.clear_eq()
+                    elif kind in ('route','negative_delay'):
+                        lag,quality=value; ms=lag*1000/e.fs
+                        note=f'Raw MIC relative to REF: {ms:+.3f} ms | correlation {quality:.3f}. No compensation changed.'
+                        if ms<-.2: note+=' MIC arrives before REF. Verify REF/MIC channel routing or delay in reference path. If intentional, enter signed delay manually.'
+                        else: note+=' Positive delay means MIC arrives after REF.'
+                        self.route_note.setText(note); self.report.setPlainText(note); logging.info('Routing check: %s',note)
+                        if kind=='negative_delay': self.err(note)
                     else:
                         lag,quality=value; self.delay.setValue(lag*1000/e.fs); self.live=None; self.last=None; self.clear_eq(); self.report.setPlainText(f'Delay: {self.delay.value():.3f} ms'+(f' | correlation {quality:.3f}' if quality is not None else ''))
             except queue.Empty: pass
@@ -733,7 +752,7 @@ class Window(Q.QMainWindow):
         self.last_impulse_at=now
         ms,y=impulse_preview(t)
         self.impulse_curve.setData(ms,y); self.impulse_curve.setPen(pg.mkPen(t.color,width=1))
-        self.impulse_note.setText(t.name+' | estimated band-limited TF, relative level' if len(ms) else 'Insufficient coherent data for impulse preview')
+        self.impulse_note.setText(t.name+f' | compensation {t.delay_samples*1000/t.fs:+.3f} ms · residual peak {ms[np.argmax(abs(y))]:+.3f} ms (estimate)' if len(ms) else 'Insufficient coherent data for impulse preview')
     def add_trace(self,t):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):

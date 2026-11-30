@@ -165,8 +165,13 @@ class AudioEngine:
                     if self.stop_event.is_set(): return
                     cmd,arg=self.commands.get_nowait()
                     try:
-                        if cmd=='find':
-                            lag,q=self.dsp.find_delay(); self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
+                        if cmd in ('find','route'):
+                            if self.clipping or self.latest_epoch!=self.input_epoch or self.frames<4: raise ValueError('Wait for continuous, unclipped REF/MIC signal')
+                            epoch=self.input_epoch; lag,q=self.dsp.find_delay()
+                            if epoch!=self.input_epoch: raise ValueError('Input gap during delay check; retry after stable signal')
+                            if cmd=='route': self.results.put(('route',(lag,q)))
+                            elif lag < -round(self.fs*.0002): self.results.put(('negative_delay',(lag,q)))
+                            else: self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
                         elif cmd=='delay': self.dsp.set_delay(arg); self.latest=None; self.frames=0; self.results.put(('delay',(arg,None)))
                         elif cmd=='reset': self.dsp.reset_average(); self.latest=None; self.frames=0
                         elif cmd=='average':
@@ -174,7 +179,7 @@ class AudioEngine:
                         elif cmd=='track' and self.track_enabled and not self.clipping:
                             try:
                                 lag,q=self.dsp.find_delay()
-                                if q<.65 or abs(lag-self.dsp.delay)>self.fs*.005:
+                                if q<.65 or abs(lag-self.dsp.delay)>self.fs*.005 or (lag< -round(self.fs*.0002) and self.dsp.delay>=0):
                                     self._track_candidate=None
                                     self.results.put(('track_status','Track: low confidence or change >5 ms; use Find manually'))
                                 elif self._track_candidate is not None and abs(lag-self._track_candidate)<=2:
