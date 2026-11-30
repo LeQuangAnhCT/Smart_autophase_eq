@@ -16,7 +16,7 @@ class Window(Q.QMainWindow):
         self.setWindowTitle('Smart AutoPhase EQ | v0.6.0')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
-        self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.
+        self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
         root=Q.QWidget(); self.setCentralWidget(root)
         outer=Q.QVBoxLayout(root); outer.setContentsMargins(5,5,5,5); outer.setSpacing(4)
         bar=Q.QHBoxLayout(); bar.setSpacing(4); outer.addLayout(bar)
@@ -540,6 +540,7 @@ class Window(Q.QMainWindow):
             eng.dsp.average_depth=int(self.average.currentText()); self.clear_peak(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
             logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None)
             eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked(),output_device=output[0] if noise_output is not None else None)
+            if eng.stream is not None: logging.info('Opened stream: sample rate=%s latency=%s',eng.stream.samplerate,eng.stream.latency)
             self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
             self.noise_play.setEnabled(noise_output is not None)
             self.generator_note.setText('Demo · no output' if demo else 'Muted · press On' if eng.generator_available else 'Stop, select output & enable generator')
@@ -558,8 +559,8 @@ class Window(Q.QMainWindow):
     def stop(self):
         if self.audio_state!='running' or self.engine is None: return
         self.audio_state='stopping'; self.sync_audio_buttons()
-        eng=self.engine; valid=eng.frames>=4 and not eng.clipping and not eng.stream_error and not eng.callback_fault and not eng.stop_event.is_set() and not self.held and eng.latest is not None
-        if valid: self.live=eng.latest; self.last=eng.latest
+        eng=self.engine; snapshot=eng.coherent_snapshot(); valid=snapshot is not None and not self.held and not eng.stream_error and not eng.callback_fault
+        if valid: self.live=snapshot; self.last=snapshot
         self.held=False; self.hold_btn.setChecked(False); self.hold_btn.setText('Ⅱ'); self.track_btn.setChecked(False); eng.track_enabled=False
         self.elapsed=time.monotonic()-self.started_at if self.started_at is not None else 0.; self.started_at=None
         self.noise_play.setChecked(False); self.noise_play.setEnabled(False)
@@ -623,8 +624,12 @@ class Window(Q.QMainWindow):
                     self.impulse_note.setText('Waiting for continuous REF/MIC signal and averaging')
                 if e.output_gaps or e.input_gaps or e.queue_gaps:
                     self.status.setToolTip('IN gaps reset measurement; OUT gaps indicate generator underruns. Use native sample rate and check driver / USB connection.')
-            if not self.held and e.latest is not self.last and now-self.last_plot_at>=.10:
-                self.last_plot_at=now; self.last=e.latest; self.live=e.latest; self.redraw(live_only=True)
+            if now-self.last_health_log>=5:
+                self.last_health_log=now
+                logging.info('Audio health: frames=%s ref=%.1f mic=%.1f input_gaps=%s output_gaps=%s queue_gaps=%s queue_depth=%s',e.frames,*e.levels,e.input_gaps,e.output_gaps,e.queue_gaps,e.blocks.qsize())
+            current=e.latest if e.latest_epoch==e.input_epoch else None
+            if not self.held and current is not self.last and now-self.last_plot_at>=.10:
+                self.last_plot_at=now; self.last=current; self.live=current; self.redraw(live_only=True)
         try:
             while True:
                 callback,ok,result=self.jobs.get_nowait(); self.busy=False
@@ -733,7 +738,7 @@ class Window(Q.QMainWindow):
         self.traces.append(t); item=Q.QListWidgetItem(f'[{t.role}] {t.name}'); item.setForeground(pg.mkColor(t.color)); item.setFlags(item.flags()|C.Qt.ItemFlag.ItemIsUserCheckable); item.setCheckState(C.Qt.CheckState.Checked); self.list.addItem(item); self.redraw()
     def capture(self):
         if self.held: return self.err('Resume live measurement before capture')
-        t=self.engine.latest if self.engine else self.live
+        t=self.engine.coherent_snapshot() if self.engine else self.live
         if t is None or (self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.stop_event.is_set())) or np.count_nonzero((t.f>=20)&(t.f<=20000)&(t.coh>=.6))<16: return self.err('Wait for valid coherent REF/MIC measurement (4+ FFT frames)')
         # Freeze the checked trace before opening the naming dialog.
         snapshot=t.clone(t.name,t.color)
@@ -804,7 +809,8 @@ class Window(Q.QMainWindow):
         if rows: return [self.traces[i] for i in rows]
         if self.live is not None:
             if self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.latest is None or self.engine.stop_event.is_set() or self.held): raise ValueError('Wait for stable live measurement or select a captured trace')
-            source=self.engine.latest if self.engine else self.live
+            source=self.engine.coherent_snapshot() if self.engine else self.live
+            if source is None: raise ValueError('Measurement interrupted; wait for continuous input')
             t=source.clone('Live',source.color); t.role=self.role.currentText(); t.synthetic=bool(getattr(self,'demo',False)); return [t]
         return [self.chosen()]
 

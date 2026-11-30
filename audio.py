@@ -27,7 +27,7 @@ class AudioEngine:
         self._state_lock = threading.RLock()
         self._state = 'new'
         self.noise_gain = 0.
-        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.callback_fault=None; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
+        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.peaks=(-120.,-120.); self.track_enabled=False; self._track_candidate=None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=128); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
         if self.stop_event.is_set(): return
@@ -212,7 +212,14 @@ class AudioEngine:
                 if t is not None:
                     self.latest=t if epoch==self.input_epoch else None
                     self.frames=self.dsp.frames if epoch==self.input_epoch else 0
+                    self.latest_epoch=epoch
             except Exception as e: self.stream_error=f'DSP processing error: {e}'; self.results.put(('error',str(e))); self.stop_event.set()
+    def coherent_snapshot(self):
+        # Never expose a pre-gap FFT as a current measurement.
+        epoch=self.input_epoch; trace=self.latest
+        if self.latest_epoch!=epoch or self.frames<4 or self.clipping or self.stop_event.is_set(): return None
+        return trace if epoch==self.input_epoch else None
+
     def stop(self):
         with self._state_lock:
             if self._state=='closed': return
