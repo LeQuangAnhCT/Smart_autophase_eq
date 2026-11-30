@@ -28,6 +28,7 @@ class AudioEngine:
         self._state_lock = threading.RLock()
         self._state = 'new'
         self.noise_gain = 0.
+        self.callback_max_ms=0.; self.callback_slow=0; self.callback_count=0; self.output_last_gap_at=0.; self.output_last_gap_status=''; self.callback_last_at=None; self.callback_max_interval_ms=0.
         self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.rms_meter=RMSMeter(fs); self.track_enabled=False; self._track_candidate=None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=queue.Queue(maxsize=128); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
     def _put(self,data,status=False):
@@ -37,7 +38,8 @@ class AudioEngine:
         # electrical REF input already records the emitted stimulus.
         input_gap=bool(getattr(status,'input_overflow',False) or getattr(status,'input_underflow',False))
         output_gap=bool(getattr(status,'output_overflow',False) or getattr(status,'output_underflow',False))
-        if output_gap and not getattr(status,'priming_output',False): self.output_gaps+=1
+        if output_gap and not getattr(status,'priming_output',False):
+            self.output_gaps+=1; self.output_last_gap_at=time.monotonic(); self.output_last_gap_status=str(status)
         if input_gap:
             self.input_gaps+=1; self.dropped+=1; self.input_epoch+=1
             return  # PortAudio may have inserted missing/zero samples in this block.
@@ -117,13 +119,20 @@ class AudioEngine:
                     if self.stop_event.is_set():
                         outdata.fill(0); return
                     target = max(0., min(self.noise_gain, 0.31622776601683794))
-                    outdata.fill(0)
+                    # Only clear unused channels; active channels are overwritten below.
+                    if output_count>1 and paired is None:
+                        outdata.fill(0)
+                    elif output_count>2:
+                        outdata.fill(0)
                     output = outdata[:, selected]
                     if gain or target:
                         written = 0
                         while written < frames:
                             count = min(frames - written, len(waveform) - offset)
-                            output[written:written + count] = waveform[offset:offset + count]
+                            if gain==target:
+                                np.multiply(waveform[offset:offset + count], gain, out=output[written:written + count])
+                            else:
+                                output[written:written + count] = waveform[offset:offset + count]
                             offset = (offset + count) % len(waveform)
                             written += count
                         if gain != target:
@@ -131,7 +140,7 @@ class AudioEngine:
                             end=gain+max(-step,min(step,target-gain))
                             output *= np.linspace(gain,end,frames,dtype=np.float32)
                         else:
-                            end=target; output *= gain
+                            end=target
                     else:
                         output.fill(0); end=0.
                     if paired is not None: outdata[:,paired]=output
@@ -139,17 +148,25 @@ class AudioEngine:
                     callback(indata, frames, time_info, status)
 
                 def duplex(indata,outdata,frames,time_info,status):
+                    started=time.monotonic()
+                    if self.callback_last_at is not None:
+                        self.callback_max_interval_ms=max(self.callback_max_interval_ms,(started-self.callback_last_at)*1000)
+                    self.callback_last_at=started
                     try: render(indata,outdata,frames,time_info,status)
                     except sd.CallbackAbort:
                         outdata.fill(0); raise
                     except Exception as exc:
                         outdata.fill(0); self._callback_failed(exc); raise sd.CallbackAbort
+                    finally:
+                        elapsed=time.monotonic()-started; self.callback_count+=1
+                        self.callback_max_ms=max(self.callback_max_ms,elapsed*1000)
+                        if elapsed>frames/self.fs*.8: self.callback_slow+=1
 
                 self.generator_available=True
                 settings['device']=(device,output_device)
                 if not asio:
                     # Shared-mode playback: favor a larger buffer over low latency.
-                    settings['latency']=(.15,.15)
+                    settings['latency']=(.15,.25)
                 self.stream = sd.Stream(channels=(channels, output_count), callback=duplex,
                                         extra_settings=(extra, output_settings), **settings)
             self.last_audio_block = time.monotonic()
