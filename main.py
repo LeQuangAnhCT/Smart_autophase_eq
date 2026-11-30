@@ -17,7 +17,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.6')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.6.7')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -755,7 +755,7 @@ class Window(Q.QMainWindow):
                     self.status.setToolTip('IN gaps reset measurement; OUT gaps indicate generator underruns. Use native sample rate and check driver / USB connection.')
             if now-self.last_health_log>=5:
                 self.last_health_log=now
-                logging.info('Audio health: frames=%s ref=%.1f mic=%.1f input_gaps=%s output_gaps=%s queue_gaps=%s queue_depth=%s',e.frames,*e.levels,e.input_gaps,e.output_gaps,e.queue_gaps,e.blocks.qsize())
+                logging.info('Audio health: frames=%s ref=%.1f mic=%.1f input_gaps=%s output_gaps=%s queue_gaps=%s queue_depth=%s callback_max_ms=%.3f callback_slow=%s callback_max_interval_ms=%.3f last_output_gap=%s',e.frames,*e.levels,e.input_gaps,e.output_gaps,e.queue_gaps,e.blocks.qsize(),e.callback_max_ms,e.callback_slow,e.callback_max_interval_ms,e.output_last_gap_status)
             current=e.latest if e.latest_epoch==e.input_epoch else None
             if not self.held and current is not self.last and now-self.last_plot_at>=.025:
                 self.last_plot_at=now; self.last=current; self.live=current; self.redraw(live_only=True)
