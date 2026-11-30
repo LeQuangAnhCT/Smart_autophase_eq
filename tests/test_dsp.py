@@ -7,6 +7,18 @@ class DSPTests(unittest.TestCase):
     def test_delay_both_signs(self):
         fs=48000; x=np.random.default_rng(4).normal(size=fs*2); lag=600; y=np.r_[np.zeros(lag),x[:-lag]]
         self.assertEqual(estimate_delay(x,y,fs)[0],lag); self.assertEqual(estimate_delay(y,x,fs)[0],-lag)
+    def test_find_delay_pink_noise_with_later_reflection(self):
+        fs=48000; n=fs*2
+        rng=np.random.default_rng(19)
+        f=np.fft.rfftfreq(n,1/fs); spectrum=np.fft.rfft(rng.normal(size=n))/np.sqrt(np.maximum(f,20))
+        spectrum[(f<20)|(f>18000)]=0
+        x=np.fft.irfft(spectrum,n=n); x=x/np.std(x)
+        direct=486; echo=663
+        y=np.r_[np.zeros(direct),x[:-direct]]+.0
+        y+=1.25*np.r_[np.zeros(echo),x[:-echo]]
+        lag,q=estimate_delay(x,y,fs)
+        self.assertLessEqual(abs(lag-direct),3)
+        self.assertGreater(q,.12)
     def test_transfer_and_ring_wrap(self):
         fs=48000; lag=600; n=8192; rng=np.random.default_rng(12); x=rng.normal(size=fs*5); y=np.r_[np.zeros(lag),x[:-lag]]*2; a=Analyzer(fs,n); a.set_delay(lag); t=None
         for i in range(0,len(x),1024):
