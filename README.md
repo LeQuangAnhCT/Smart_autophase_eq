@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.6.2 — preview
+# Smart AutoPhase EQ v0.6.5 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.6.2-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.6.5-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -83,3 +83,7 @@ Config wiring preset explicitly confirms IN 1 MIC / IN 2 REF / OUT 1 loopback / 
 
 ## v0.6.4 Clarity
 Display-only slider 0–100 (default 75). At minimum, only bins at or above Min. coherence are shown. At maximum, finite nonzero-coherence bins below that threshold appear dim in Phase and Magnitude. Missing/zero-coherence bins and phase wraps remain gaps. Frequency smoothing remains independent, with a denser log display grid. No change to raw TF, saved traces, EQ/phase analysis or RMS. Low-coherence cursor readings are labeled. Lowering the display mask does not make data more reliable.
+
+
+## v0.6.5
+Giao diện tiếng Việt/Anh, cấu hình âm thanh gọn, nhiễu hồng mặc định -10 dBFS peak (khởi động tắt tiếng), render mục tiêu 60 Hz với chuyển tiếp chỉ dành cho hiển thị. Chưa xác nhận FPS hoặc độ chính xác trên thiết bị thật.
