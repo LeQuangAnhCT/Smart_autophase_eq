@@ -1,6 +1,19 @@
 """Vietnamese/English presentation layer. DSP and persisted identifiers stay unchanged."""
 from PySide6 import QtCore as C, QtWidgets as Q
 TRANSLATIONS = {
+  "INPUT / OUTPUT": "ĐẦU VÀO / ĐẦU RA",
+  "MEASUREMENT SETTINGS": "THÔNG SỐ ĐO",
+  "Sound card": "Thiết bị âm thanh",
+  "MIC — Measurement": "MIC — Micro đo",
+  "REF — Reference": "REF — Tham chiếu",
+  "Output device": "Thiết bị phát",
+  "Speaker output": "Ngõ ra loa",
+  "Focusrite routing preset": "Mẫu đấu nối Focusrite",
+  "Check": "Kiểm tra",
+  "Data bar": "Dữ liệu đo",
+  "Control bar": "Điều khiển",
+  "Narrowband RMS": "RMS dải hẹp",
+  "Digital peak level (dBFS); limited to -10 dBFS. Lower amplifier gain before enabling.": "Mức đỉnh số dBFS, giới hạn −10 dBFS. Giảm gain ampli trước khi phát.",
   "File": "Tệp",
   "Config": "Cấu hình",
   "View": "Hiển thị",
