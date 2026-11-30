@@ -45,7 +45,7 @@ class Window(Q.QMainWindow):
         p=Q.QVBoxLayout(center); p.setContentsMargins(0,0,0,0); p.setSpacing(3)
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
-        self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None
+        self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None
         frequencies=[20,31.5,63,125,250,500,1000,2000,4000,8000,16000,20000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         for k,title,unit,yrange in [('phase','PHASE','°',(-180,180)),('mag','MAGNITUDE','dB',(-30,20)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS',(-120,0))]:
@@ -90,8 +90,8 @@ class Window(Q.QMainWindow):
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
         e=Q.QVBoxLayout(eq); e.setContentsMargins(6,6,6,6); e.setSpacing(5); e.addWidget(self.heading('TARGET / CROSSOVER'))
         form=Q.QFormLayout(); e.addLayout(form)
-        self.lo=Q.QDoubleSpinBox(); self.lo.setRange(20,20000); self.lo.setValue(80); self.lo.setSuffix(' Hz')
-        self.hi=Q.QDoubleSpinBox(); self.hi.setRange(20,20000); self.hi.setValue(12000); self.hi.setSuffix(' Hz')
+        self.lo=Q.QDoubleSpinBox(); self.lo.setRange(20,20000); self.lo.setValue(20); self.lo.setSuffix(' Hz')
+        self.hi=Q.QDoubleSpinBox(); self.hi.setRange(20,20000); self.hi.setValue(20000); self.hi.setSuffix(' Hz')
         self.target=Q.QDoubleSpinBox(); self.target.setRange(-40,40); self.target.setValue(0); self.target.setSuffix(' dB')
         for label,w in [('Low',self.lo),('High',self.hi),('Target',self.target)]: form.addRow(label,w)
         self.button(e,'Auto EQ / Preview',self.auto_eq).setObjectName('accent'); self.button(e,'Align 2 traces',self.align); self.button(e,'Clear EQ',self.clear_eq); e.addStretch()
@@ -146,7 +146,7 @@ class Window(Q.QMainWindow):
         if not np.isfinite(x) or not 0<=x<=5: return
         hz=10**x
         if not 20<=hz<=20000: return
-        t=self.live
+        t=self.focus_names[0] if self.focus_names else self.live
         i=self.list.currentRow()
         if t is None and 0<=i<len(self.traces): t=self.traces[i]
         if t is None or len(t.f)==0:
@@ -191,6 +191,7 @@ class Window(Q.QMainWindow):
         try:
             if not demo and self.device.currentData() is None: raise ValueError('No 2-channel audio device. Connect interface and Refresh.')
             if not demo and self.ref.value()==self.mic.value(): raise ValueError('REF and MIC must differ')
+            self.confirm_pair.setChecked(False)
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText())); eng.start(None if demo else self.device.currentData()[0],self.ref.value()-1,self.mic.value()-1,demo); self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.clear_eq()
             for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn]: w.setEnabled(False)
             self.stop_btn.setEnabled(True); self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
@@ -240,6 +241,7 @@ class Window(Q.QMainWindow):
         for i,t in enumerate(self.traces):
             item=self.list.item(i)
             if item is not None and item.checkState()==C.Qt.CheckState.Checked: entries.append((f't{i}',t))
+        if self.focus_names is not None: entries=[(ident,t) for ident,t in entries if any(t is focus for focus in self.focus_names)]
         desired=set()
         for id,t in entries:
             for k,g in self.plots.items():
@@ -288,7 +290,7 @@ class Window(Q.QMainWindow):
         p,_=Q.QFileDialog.getOpenFileName(self,'Open project','','Smart EQ (*.npz)')
         if p:
             try:
-                ts=storage.load(p); self.traces=[]; self.list.clear(); self.clear_eq()
+                ts=storage.load(p); self.confirm_pair.setChecked(False); self.traces=[]; self.list.clear(); self.clear_eq()
                 for t in ts:self.add_trace(t)
             except Exception as e:self.err(e)
     def chosen(self):
@@ -307,7 +309,7 @@ class Window(Q.QMainWindow):
 
     def clear_analysis(self,*_):
         for k,item in self.analysis_regions: self.plots[k].removeItem(item)
-        self.analysis_regions=[]; self.phase_reference=None
+        self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None; self.preview=None; self.filters=[]
         if hasattr(self,'cursor'): self.cursor.setText('CURSOR     — Hz      — dB      — °')
         self.redraw()
 
@@ -344,14 +346,17 @@ class Window(Q.QMainWindow):
             region.setZValue(-5); self.plots[plot].addItem(region,ignoreBounds=True); self.analysis_regions.append((plot,region))
         focus=next((p for p in result['pairs'] if 'focus_hz' in p),None)
         if focus:
-            self.phase_reference=ts[0].delay_samples/ts[0].fs
+            pair_traces=next(( (a,b) for i,a in enumerate(ts) for b in ts[i+1:] if a.name==focus['a'] and b.name==focus['b']),None)
+            if pair_traces:
+                self.phase_reference=pair_traces[0].delay_samples/pair_traces[0].fs
+                self.focus_names=pair_traces
             for r in focus['regions']: mark('phase',r)
         for r in result['traces'][0]['regions']:
             mark('mag',r)
             if r['kind']=='low_coherence': mark('coh',r)
         self.filters=result['traces'][0]['filters']; self.preview=(ts[0],self.filters) if self.filters else None
         self.redraw()
-        header='Highlights: first reliable pair; EQ preview: first trace only. Pair phase shown using common reference.\n' if focus else 'Highlights / EQ preview: first trace only.\n'
+        header=f"Phase focus: {focus['a']} / {focus['b']} (common reference, other traces temporarily hidden). EQ preview: first selected trace.\n" if focus else 'Highlights / EQ preview: first trace only.\n'
         self.report.setPlainText(header+json.dumps(result,indent=2,ensure_ascii=False))
 
     def review_live(self):
