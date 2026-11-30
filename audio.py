@@ -1,5 +1,9 @@
-import os
-os.environ.setdefault('SD_ENABLE_ASIO','1')
+import os, sys
+# Safe entrypoint leaves the non-ASIO PortAudio build selected on Windows.
+if '--safe-audio' in sys.argv or '--smoke-test' in sys.argv:
+    os.environ.pop('SD_ENABLE_ASIO',None)
+else:
+    os.environ.setdefault('SD_ENABLE_ASIO','1')
 import queue, threading, time
 import numpy as np
 from scipy import signal

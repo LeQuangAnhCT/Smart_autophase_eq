@@ -52,3 +52,5 @@ Nếu repo đã có commit, clone trước, sao chép source vào repo rồi com
 - Audio engine single-use, shutdown idempotent, khóa Run/Stop/Refresh trong chuyển trạng thái, cooldown 3 giây, chặn mở lại sau lỗi shutdown, không gọi private PortAudio terminate/initialize. Refresh chỉ liệt kê thiết bị hiện có; khởi động lại app nếu hotplug không nhận.
 - Log xoay vòng audio.log và fault.log trong thư mục AppLocalDataLocation. Không ghi API key. Single instance hạn chế xung đột thiết bị. Kiểm thử CI dùng Demo và mock, không stress test ASIO thật.
 - TF workspace: impulse ước lượng phía trên, phase và magnitude nền đen, coherence trục phải độc lập, spectrum và all plots riêng. Không sao chép tài nguyên Smaart.
+
+- Bộ cài mặc định mở Safe audio (`--safe-audio`, bỏ ASIO); shortcut Start Menu **Smart AutoPhase EQ (ASIO)** mở chế độ ASIO riêng. Nếu từng reset máy, không dùng shortcut ASIO trước khi xác định nguyên nhân. Smoke test EXE không bật ASIO.

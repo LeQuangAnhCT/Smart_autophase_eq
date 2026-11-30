@@ -135,6 +135,8 @@ class Window(Q.QMainWindow):
         m.addWidget(self.heading('INPUT DEVICE'))
         self.device=Q.QComboBox(); self.device.setMinimumContentsLength(12); self.device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); m.addWidget(self.device)
         self.refresh_btn=self.button(m,'Refresh devices',self.refresh)
+        if '--safe-audio' in sys.argv:
+            safe=Q.QLabel('Safe audio mode · ASIO disabled'); safe.setWordWrap(True); m.addWidget(safe)
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setMinimum(1); self.mic.setMinimum(1); self.mic.setValue(2)
         form=Q.QFormLayout(); m.addLayout(form)
         for label,w in [('Reference',self.ref),('Measurement',self.mic)]: form.addRow(label,w)
@@ -286,7 +288,9 @@ class Window(Q.QMainWindow):
             hosts=sd.query_hostapis(); devs=sd.query_devices(); rows=[]
             for i,d in enumerate(devs):
                 if d['max_input_channels']>=2:
-                    host=hosts[d['hostapi']]['name']; rows.append((0 if 'WASAPI' in host.upper() else 2 if 'ASIO' in host.upper() else 1,i,d,host))
+                    host=hosts[d['hostapi']]['name']
+                    if '--safe-audio' in sys.argv and 'ASIO' in host.upper(): continue
+                    rows.append((0 if 'WASAPI' in host.upper() else 2 if 'ASIO' in host.upper() else 1,i,d,host))
             for _,i,d,h in sorted(rows,key=lambda a:(a[0],a[1])): self.device.addItem(f"{h} | {d['name']} ({d['max_input_channels']} in)",(i,int(d['max_input_channels']),int(d['max_output_channels']),h))
             if not getattr(self,'connected',False):
                 self.device.currentIndexChanged.connect(self.channels); self.connected=True
@@ -662,7 +666,7 @@ class Window(Q.QMainWindow):
             self.job(lambda:ai.analyze_system(result,points,key,model),lambda answer:self.report.appendPlainText('\nAI REPORT\n'+answer))
         except Exception as e:self.err(e)
     def driver_dialog(self):
-        if self.engine:return self.err('Stop measurement before driver operations')
+        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return self.err('Wait for audio shutdown or restart the app before driver operations')
         if self.busy:return self.err('Another background operation is running')
         box=Q.QMessageBox(self); box.setWindowTitle('Driver Manager'); box.setText('Detect Windows audio hardware / installed ASIO drivers. Scan and download applicable audio drivers from Windows Update; no automatic installation.'); inv=box.addButton('Inventory',Q.QMessageBox.ButtonRole.ActionRole); scan=box.addButton('Scan updates',Q.QMessageBox.ButtonRole.ActionRole); settings=box.addButton('Windows Update',Q.QMessageBox.ButtonRole.ActionRole); box.addButton(Q.QMessageBox.StandardButton.Cancel); box.exec()
         if box.clickedButton()==inv:self.job(lambda:drivers.windows_driver('inventory'),lambda r:self.report.setPlainText(json.dumps(r,ensure_ascii=False,indent=2)))
