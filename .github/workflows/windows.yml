@@ -66,7 +66,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $setup = (Resolve-Path installer-output\SmartAutoPhaseEQ-0.6.4-x64-Setup.exe).Path
+          $setup = (Resolve-Path installer-output\SmartAutoPhaseEQ-0.6.5-x64-Setup.exe).Path
           $dir = Join-Path $env:RUNNER_TEMP 'SmartEQSmoke'
           $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"')) -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Setup failed: $($p.ExitCode)" }
@@ -78,7 +78,7 @@ jobs:
       - name: Generate SHA256 checksum
         shell: pwsh
         run: |
-          $f = Get-Item installer-output\SmartAutoPhaseEQ-0.6.4-x64-Setup.exe
+          $f = Get-Item installer-output\SmartAutoPhaseEQ-0.6.5-x64-Setup.exe
           "$( (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($f.Name)" | Set-Content -Encoding ascii "$($f.FullName).sha256"
       - uses: actions/upload-artifact@v4
         with:
@@ -90,12 +90,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.6.4-$($env:GITHUB_SHA.Substring(0,7))"
+          $tag = "v0.6.5-$($env:GITHUB_SHA.Substring(0,7))"
           $files = @(Get-ChildItem installer-output -File | ForEach-Object FullName)
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Smart AutoPhase EQ 0.6.4 (Windows x64)" --notes "Windows 10/11 x64 installer. Unsigned preview; includes Python runtime. Demo-mode install/uninstall checks, not validated on physical ASIO devices." --prerelease
+            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Smart AutoPhase EQ 0.6.5 (Windows x64)" --notes "Windows 10/11 x64 installer. Unsigned preview; includes Python runtime. Demo-mode install/uninstall checks, not validated on physical ASIO devices." --prerelease
           }
           if ($LASTEXITCODE -ne 0) { throw "Release upload failed" }
