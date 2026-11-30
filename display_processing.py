@@ -57,8 +57,9 @@ class RenderTransition:
     def __init__(self, duration=.20):
         self.duration=duration
         self.entries={}
+        self.settled=set()
     def clear(self):
-        self.entries.clear()
+        self.entries.clear(); self.settled.clear()
     def submit(self,key,curve,f,y,now,phase=False):
         f=np.asarray(f); y=np.asarray(y)
         old=self.entries.get(key)
@@ -69,6 +70,7 @@ class RenderTransition:
         valid=np.isfinite(y)
         start=np.where(valid & np.isfinite(start),start,y)
         self.entries[key]=(curve,f,start,y.copy(),now,phase)
+        self.settled.discard(key)
     def value(self,entry,now):
         _,f,start,target,t,phase=entry
         a=float(np.clip((now-t)/self.duration,0,1))
@@ -82,10 +84,12 @@ class RenderTransition:
         for key,entry in list(self.entries.items()):
             curve,f,_,_,t,phase=entry
             if active_curves.get(key) is not curve:
-                del self.entries[key]; continue
+                del self.entries[key]; self.settled.discard(key); continue
+            if key in self.settled: continue
             values=self.value(entry,now)
             curve.setData(f,break_phase_wrap(values) if phase else values)
+            if now-t>=self.duration: self.settled.add(key)
             # Keep the settled endpoint for the next transition, but don't
             # schedule redundant repaints: caller invokes draw only if moving.
     def moving(self,now):
-        return any(now-entry[4]<=self.duration+.04 for entry in self.entries.values())
+        return any(key not in self.settled for key in self.entries)
