@@ -15,12 +15,12 @@ QDialog#crossDialog QWidget { font-family:'Segoe UI'; font-size:13px; color:#eee
 QDialog#crossDialog QLabel#crossTitle { font-size:17px; font-weight:700; padding:4px 0; }
 QDialog#crossDialog QLabel#crossMuted { color:#c3c3c3; font-size:12px; }
 QDialog#crossDialog QLabel#crossStage { color:#e5e5e5; font-weight:600; padding:6px 0; }
-QDialog#crossDialog QPushButton { background:#2c2c2c; border:1px solid #464646; border-radius:7px; padding:9px 13px; color:#eeeeee; }
+QDialog#crossDialog QPushButton { background:#2c2c2c; border:1px solid #464646; border-radius:2px; padding:5px 10px; min-height:22px; color:#eeeeee; }
 QDialog#crossDialog QPushButton:hover { background:#373737; border-color:#727272; }
 QDialog#crossDialog QPushButton:disabled { background:#292929; color:#a0a0a0; border-color:#292929; }
-QDialog#crossDialog QPushButton#crossAction { background:#e5e5e5; color:#202020; border:0; border-radius:5px; font-weight:700; min-height:22px; }
+QDialog#crossDialog QPushButton#crossAction { background:#e5e5e5; color:#202020; border:0; border-radius:2px; font-weight:600; min-height:22px; }
 QDialog#crossDialog QPushButton#crossAction:disabled { background:#292929; color:#a0a0a0; }
-QDialog#crossDialog QPushButton#dropSlot { background:#222222; border:1px solid #454545; border-radius:6px; font-size:13px; padding:13px; }
+QDialog#crossDialog QPushButton#dropSlot { background:#222222; border:1px solid #454545; border-radius:4px; font-size:13px; padding:13px; }
 QDialog#crossDialog QPushButton#dropSlot:hover { border-color:#9b9b9b; background:#292929; }
 QDialog#crossDialog QPushButton#dropSlot[loaded="true"] { border-color:#609883; background:#26312e; }
 QDialog#crossDialog QTabBar::tab { background:transparent; color:#a9a9a9; border:0; padding:10px 16px; font-weight:600; }
