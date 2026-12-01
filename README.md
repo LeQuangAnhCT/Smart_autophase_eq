@@ -1,8 +1,8 @@
-# Smart AutoPhase EQ v0.7.0 — preview
+# Smart AutoPhase EQ v0.7.1 — preview
 Ứng dụng đo âm thanh desktop độc lập, không chứa hoặc sử dụng mã/tài nguyên Smaart. Windows 10/11 x64. Python 3.12 + NumPy/SciPy (DSP native), Qt/PySide6, pyqtgraph, PortAudio qua sounddevice. Đây là lựa chọn cho MVP để dễ thử nghiệm; chưa phải engine C++ real-time hard deadline.
 
 ## Bộ cài Windows 10/11 x64
-Tải file `SmartAutoPhaseEQ-0.7.0-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
+Tải file `SmartAutoPhaseEQ-0.7.1-x64-Setup.exe` tại [GitHub Releases](https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases) sau khi workflow build thành công. Bộ cài chứa runtime Python, tạo shortcut Start Menu và tùy chọn Desktop, hỗ trợ gỡ cài đặt trong Settings. Bản preview chưa ký số; kiểm tra SHA256 trước khi dùng. Driver ASIO chính hãng vẫn cần cài riêng nếu thiết bị yêu cầu.
 
 ## Chạy trên Windows từ source
 1. Cài Python 3.12 x64 chính thức: https://www.python.org/downloads/ (có Python Launcher `py`).
@@ -107,3 +107,7 @@ Auto Cross opens in saved capture mode. Drag a single capture, import NPZ/CSV, o
 
 ## v0.7.0
 Neutral charcoal workstation theme across main measurement, configuration, reports and Auto Cross. Simplified toolbar; no DSP changes in this release. Windows visual verification pending.
+
+
+## v0.7.1
+Compact flat desktop buttons, distinct hover/focus/disabled/checked states and media transport icons. No measurement algorithm changes.
