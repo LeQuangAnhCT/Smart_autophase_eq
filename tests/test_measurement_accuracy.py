@@ -38,6 +38,23 @@ class MeasurementAccuracyTests(unittest.TestCase):
         rng=np.random.default_rng(5)
         for _ in range(60):t=a.push(rng.normal(0,.04,(2048,2)))
         self.assertLess(np.median(t.coh),.6)
+    def test_gain_change_settles_slower_in_bass(self):
+        fs, n = 48000, 4096
+        analyzer = Analyzer(fs, n)
+        t = np.arange(n // 2) / fs
+        low, high = 93.75, 6000
+        reference = .08 * (np.sin(2 * np.pi * low * t) + np.sin(2 * np.pi * high * t))
+        for _ in range(32):
+            trace = analyzer.push(np.column_stack((reference, reference)))
+        bins = np.searchsorted(trace.f, [low, high])
+        np.testing.assert_allclose(trace.mag[bins], 0, atol=.01)
+        for _ in range(4):
+            trace = analyzer.push(np.column_stack((reference, .5 * reference)))
+        bass_db, treble_db = trace.mag[bins]
+        self.assertLess(treble_db, bass_db - 1)
+        for _ in range(120):
+            trace = analyzer.push(np.column_stack((reference, .5 * reference)))
+        np.testing.assert_allclose(trace.mag[bins], 20 * np.log10(.5), atol=.01)
     def test_output_gap_not_input_gap(self):
         e=AudioEngine(48000,4096); data=np.zeros((128,2),np.float32)
         e._put(data,SimpleNamespace(output_underflow=True))

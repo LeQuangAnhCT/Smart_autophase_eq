@@ -41,6 +41,8 @@ TRANSLATIONS = {
   "Set role on selected": "Gán loại loa đã chọn",
   "Capture": "Lưu đường đo",
   "Rename": "Đổi tên",
+  "Change color…": "Đổi màu…",
+  "Trace color": "Màu đường đo",
   "Delete": "Xóa",
   "Open": "Mở",
   "Save": "Lưu",

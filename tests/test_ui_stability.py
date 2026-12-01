@@ -61,6 +61,42 @@ class WindowStabilityTests(unittest.TestCase):
         finally:
             w.close()
 
+    def test_depth_five_animates_live_fft_and_auxiliary_curves(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from dsp import Trace
+        with patch.object(Window,'refresh'):
+            w = Window()
+        try:
+            w.average.setCurrentText('5')
+            self.assertEqual(w.average.currentText(), '5')
+            w.start(True)
+            self.assertEqual(w.engine.dsp.average_depth, 5)
+            fs, n = w.engine.fs, w.engine.dsp.n
+            f = np.fft.rfftfreq(n, 1 / fs)
+            zeros = np.zeros_like(f)
+            traces = [
+                Trace(f, zeros, zeros, np.full_like(f, .8), zeros, fs, 0),
+                Trace(f, zeros + 6, zeros + 30, np.full_like(f, .9), zeros, fs, 0),
+            ]
+            for now, trace in zip((1., 2.), traces):
+                w.live = trace
+                with patch('main.time', SimpleNamespace(monotonic=lambda: now)):
+                    w.redraw(live_only=True)
+            transition = w.render_transition
+            for key in (('live','mag'), ('live','phase'), 'coherence-overlay', 'impulse-preview'):
+                entry = transition.entries[key]
+                duration = entry[-1]
+                self.assertGreater(duration, w.engine.dsp.hop / fs)
+                start = transition.value(entry, 2.)
+                end = transition.value(entry, 2. + duration)
+                mid = transition.value(entry, 2. + duration / 2)
+                changed = np.isfinite(start) & np.isfinite(end) & (abs(start - end) > 1e-5)
+                self.assertTrue(changed.any(), key)
+                np.testing.assert_allclose(mid[changed], (start[changed] + end[changed]) / 2)
+        finally:
+            w.close()
+
     def test_spectrograph_and_rms_mode(self):
         from unittest.mock import patch
         with patch.object(Window,'refresh'):
@@ -77,6 +113,97 @@ class WindowStabilityTests(unittest.TestCase):
             self.assertIsNone(w.spectro_last_slot)
             w.spectro.hide()
         finally:w.close()
+
+    def test_coherence_overlay_scale_stays_separate_from_magnitude_zoom(self):
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            w.show()
+            self.app.processEvents()
+            view = w.coh_view
+            region = view.sceneBoundingRect()
+            mapped_zero = view.mapViewToScene(view.viewRect().center())
+            self.assertAlmostEqual(mapped_zero.y(), region.center().y(), delta=1)
+            self.assertEqual(view.viewRange()[1], [-100, 100])
+            w.zoom_db(.8)
+            self.assertEqual(view.viewRange()[1], [-100, 100])
+        finally:
+            w.close()
+
+    def test_coherence_overlay_keeps_narrow_dip_and_cursor_reads_drawn_value(self):
+        import numpy as np
+        from PySide6.QtCore import QPointF
+        from dsp import Trace
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            w.show()
+            self.app.processEvents()
+            f = np.fft.rfftfreq(32768, 1 / 48000)
+            coherence = np.where(abs(f - 8000) < 85, .45, .9)
+            zeros = np.zeros_like(f)
+            w.live = Trace(f, zeros, zeros, coherence, zeros, 48000, 0)
+            w.redraw()
+            x = np.log10(8000)
+            grid, plotted = w.coh_overlay.getOriginalDataset()
+            self.assertAlmostEqual(np.interp(x, grid, plotted), 45)
+            # During a display transition the curve can differ from its latest source frame.
+            w.coh_overlay.setData(grid, plotted + 10)
+            view = w.plots['mag'].getViewBox()
+            w.read_cursor('mag', view.mapViewToScene(QPointF(x, 0)))
+            self.assertTrue(w.cursor.text().endswith('55 %'), w.cursor.text())
+        finally:
+            w.close()
+
+    def test_trace_color_persists_and_cursor_guides_follow_selected_measurement(self):
+        import numpy as np
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor
+        from PySide6.QtWidgets import QColorDialog
+        from dsp import Trace
+        from main import LIVE_TRACE_COLOR
+        import storage
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            w.show()
+            self.app.processEvents()
+            f = np.fft.rfftfreq(8192, 1 / 48000)
+            zeros = np.zeros_like(f)
+            w.live = Trace(f, zeros, zeros, zeros + .9, zeros, 48000, 0)
+            w.add_trace(Trace(f, zeros - 3, zeros + 20, zeros + .8, zeros, 48000, 0, name='Saved'))
+            w.list.setCurrentRow(0)
+
+            live_pen = w.curves[('live', 'mag')].opts['pen']
+            self.assertEqual(live_pen.color().name(), LIVE_TRACE_COLOR)
+            self.assertEqual(live_pen.widthF(), 2)
+            with patch.object(QColorDialog, 'getColor', return_value=QColor('#c586f7')):
+                w.choose_trace_color()
+            self.assertEqual(w.curves[('t0', 'mag')].opts['pen'].color().name(), '#c586f7')
+            self.assertEqual(w.list.item(0).foreground().color().name(), '#c586f7')
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'session.npz'
+                storage.save(path, w.traces)
+                self.assertEqual(storage.load(path)[0].color, '#c586f7')
+
+            view = w.plots['mag'].getViewBox()
+            w.read_cursor('mag', view.mapViewToScene(QPointF(3, -3)))
+            self.assertIn('1,000.0 Hz', w.cursor.text())
+            self.assertIn('-3.00 dB', w.cursor.text())
+            self.assertIn('+20.0 °', w.cursor.text())
+            self.assertIn('80 %', w.cursor.text())
+            vx, hy = w.cursor_guides['mag']
+            self.assertTrue(vx.isVisible() and hy.isVisible())
+            self.assertAlmostEqual(vx.value(), 3)
+            self.assertAlmostEqual(hy.value(), -3)
+            self.assertTrue(w.cursor_guides['phase'][0].isVisible())
+            self.assertFalse(w.cursor_guides['phase'][1].isVisible())
+            w.hide_plot_cursor()
+            self.assertFalse(vx.isVisible() or hy.isVisible())
+        finally:
+            w.close()
 
 
     def test_clarity_slider(self):

@@ -28,6 +28,8 @@ class Analyzer:
         self.delay=0
         self.window=np.hanning(n)
         self.f=np.fft.rfftfreq(n,1/fs)
+        # Keep the existing treble response and progressively lengthen bass averaging.
+        self._depth_scale = 1.0 + 1.0 / (1.0 + (self.f / 500.0) ** 2)
         self.average_depth=6
         self.hop=max(1,n//2)
         self.reset_average()
@@ -75,8 +77,8 @@ class Analyzer:
             rta=20*np.log10(np.maximum(amp,1e-9))
             self.reset_average()
             return Trace(self.f.copy(),np.full_like(self.f,np.nan),np.full_like(self.f,np.nan),np.zeros_like(self.f),rta,self.fs,self.delay)
-        depth=max(4,int(self.average_depth))
-        alpha=1./min(self.frames+1,depth)
+        depth = max(4, int(self.average_depth)) * self._depth_scale
+        alpha = 1.0 / np.minimum(self.frames + 1, depth)
         if self.sxx is None: self.sxx,self.syy,self.sxy=xx,yy,xy
         else:
             self.sxx=(1-alpha)*self.sxx+alpha*xx; self.syy=(1-alpha)*self.syy+alpha*yy; self.sxy=(1-alpha)*self.sxy+alpha*xy

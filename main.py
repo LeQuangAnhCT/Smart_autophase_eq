@@ -1,4 +1,5 @@
 import sys, os, threading, queue, json, csv, time, logging, faulthandler
+from collections import ChainMap
 from pathlib import Path
 import numpy as np
 from scipy.ndimage import uniform_filter1d
@@ -15,10 +16,11 @@ from language_ui import LanguageUI
 from cross_wizard import CrossWizard
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
+LIVE_TRACE_COLOR = '#64e45e'
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.7.2')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.7.5')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -47,11 +49,14 @@ class Window(Q.QMainWindow):
         session_header=Q.QHBoxLayout(); l.addLayout(session_header); session_header.addWidget(Q.QLabel('Session Data'),1)
         self.button(session_header,'⋯',self.trace_menu).setToolTip('Trace visibility and selection')
         self.list=Q.QListWidget(); self.list.setDragEnabled(True); self.list.setDragDropMode(Q.QAbstractItemView.DragDropMode.DragOnly); self.list.setDefaultDropAction(C.Qt.DropAction.CopyAction); self.list.setTextElideMode(C.Qt.TextElideMode.ElideRight); self.list.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
+        self.list.setContextMenuPolicy(C.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.trace_context_menu)
         hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); self.list.setToolTip(hint.text()); hint.hide()
         self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
         self.button(l,'Set role on selected',self.assign_role)
         self.button(l,'Capture',self.capture).setObjectName('accent')
         b=Q.QHBoxLayout(); l.addLayout(b); self.button(b,'Rename',self.rename); self.button(b,'Delete',self.delete)
+        self.button(l, 'Change color…', lambda: self.choose_trace_color())
         l.addWidget(self.heading('SESSION'))
         b=Q.QHBoxLayout(); l.addLayout(b); self.button(b,'Open',self.load); self.button(b,'Save',self.save)
         self.button(l,'Export CSV',self.export); split.addWidget(left)
@@ -82,11 +87,15 @@ class Window(Q.QMainWindow):
         acquisition.addWidget(self.clarity)
         self.clarity_label=Q.QLabel('75%'); self.clarity_label.setMinimumWidth(32); acquisition.addWidget(self.clarity_label)
         self.clarity.valueChanged.connect(lambda v:self.clarity_label.setText(f'{v}%'))
-        self.stable_display=Q.QCheckBox('Stable display'); self.stable_display.setChecked(True); self.stable_display.setToolTip('350 ms visual smoothing only; captures and export remain raw'); acquisition.addWidget(self.stable_display)
+        self.stable_display=Q.QCheckBox('Stable display'); self.stable_display.setChecked(True); self.stable_display.setToolTip('Smooth motion between live FFT updates. Captures and export use measurement data.'); acquisition.addWidget(self.stable_display)
         acquisition.addStretch()
         self.cursor=Q.QLabel('CURSOR     — Hz      — dB      — °'); self.cursor.setObjectName('cursor'); p.addWidget(self.cursor)
         self.graph_split=Q.QSplitter(C.Qt.Orientation.Vertical); self.graph_split.setChildrenCollapsible(False); p.addWidget(self.graph_split,1)
         self.plots={}; self.curves={}; self.panes={}; self.analysis_regions=[]; self.phase_reference=None; self.focus_names=None
+        self.cursor_guides = {}
+        self.plot_viewports = {}
+        self.hovered_plot = None
+        self.cursor_log_frequency = None
         self.smoothing = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
         frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
@@ -127,17 +136,33 @@ class Window(Q.QMainWindow):
             g.getAxis('left').setWidth(54); g.getPlotItem().hideButtons()
             style_plot(g, k)
             g.setLabel('bottom','Frequency (Hz)'); g.getAxis('bottom').enableAutoSIPrefix(False)
-            g.scene().sigMouseMoved.connect(lambda pos,key=k:self.read_cursor(key,pos))
+            self.register_plot_cursor(g, k)
             v.addWidget(g,1); self.graph_split.addWidget(pane); self.plots[k]=g; self.panes[k]=pane
         self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
         impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
         il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
         self.impulse=pg.PlotWidget(); self.impulse.setBackground('#121212'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
         style_plot(self.impulse, 'impulse')
+        self.register_plot_cursor(self.impulse, 'impulse')
         self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
         self.graph_split.insertWidget(0,impulse_pane); self.impulse_pane=impulse_pane
-        mag=self.plots['mag'].getPlotItem(); mag.showAxis('right'); mag.getAxis('right').setLabel('Coherence (%)'); mag.getAxis('right').setWidth(54)
-        self.coh_view=pg.ViewBox(enableMenu=False,enableMouse=False); mag.scene().addItem(self.coh_view); mag.getAxis('right').linkToView(self.coh_view); self.coh_view.setXLink(mag.vb); self.coh_view.setYRange(0,100,padding=0); self.coh_view.disableAutoRange(); self.coh_overlay=pg.PlotDataItem(pen=pg.mkPen('#f04444',width=1.5),connect='finite'); self.coh_view.addItem(self.coh_overlay)
+        mag = self.plots['mag'].getPlotItem()
+        mag.showAxis('right')
+        coherence_axis = mag.getAxis('right')
+        coherence_axis.setLabel('Coherence (%)')
+        coherence_axis.setWidth(54)
+        coherence_axis.setTicks([[(value, str(value)) for value in range(0, 101, 20)]])
+        self.coh_view = pg.ViewBox(enableMenu=False, enableMouse=False)
+        mag.scene().addItem(self.coh_view)
+        coherence_axis.linkToView(self.coh_view)
+        self.coh_view.setXLink(mag.vb)
+        # Reserve the upper half for 0–100% independently of the dB zoom.
+        self.coh_view.setYRange(-100, 100, padding=0)
+        self.coh_view.disableAutoRange()
+        self.coh_overlay = pg.PlotDataItem(pen=pg.mkPen('#f04444', width=2), connect='finite')
+        self.coh_view.addItem(self.coh_overlay)
+        self.render_curves = ChainMap(self.curves, {'coherence-overlay': self.coh_overlay,
+                                                   'impulse-preview': self.impulse_curve})
         def sync_overlay():
             self.coh_view.setGeometry(mag.vb.sceneBoundingRect()); self.coh_view.linkedViewChanged(mag.vb,self.coh_view.XAxis)
         mag.vb.sigResized.connect(sync_overlay); sync_overlay()
@@ -170,8 +195,8 @@ class Window(Q.QMainWindow):
         t=Q.QVBoxLayout(tf); t.setContentsMargins(6,5,6,6); t.setSpacing(4)
         t.addWidget(self.strip_title('Transfer Function'))
         avg=Q.QHBoxLayout(); avg.addWidget(Q.QLabel('Averaging Depth:'),1)
-        self.average=Q.QComboBox(); self.average.addItems(['4','6','8','12','16','32']); self.average.setCurrentText('6'); avg.addWidget(self.average); t.addLayout(avg)
-        self.average.setToolTip('Exponential spectral average depth; changes reset averaging')
+        self.average=Q.QComboBox(); self.average.addItems(['4','5','6','8','12','16','32']); self.average.setCurrentText('6'); avg.addWidget(self.average); t.addLayout(avg)
+        self.average.setToolTip('Higher depth steadies the measurement and slows live motion. Changes reset averaging.')
         self.average.currentTextChanged.connect(self.set_average_depth)
         transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
         self.run_btn=self.button(transport,'Start',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setIcon(self.style().standardIcon(Q.QStyle.StandardPixmap.SP_MediaPlay)); self.run_btn.setObjectName('transport')
@@ -308,6 +333,7 @@ class Window(Q.QMainWindow):
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
         self.list.itemSelectionChanged.connect(self.clear_analysis)
+        self.list.currentItemChanged.connect(self.redraw)
         self.environment.currentIndexChanged.connect(self.clear_analysis)
         self.confirm_pair.toggled.connect(self.clear_analysis)
         for control in (self.lo,self.hi,self.target): control.valueChanged.connect(self.clear_analysis)
@@ -426,6 +452,7 @@ class Window(Q.QMainWindow):
         self.delay.setValue(self.delay.value()+step); self.set_delay()
 
     def set_view(self,mode):
+        self.hide_plot_cursor()
         visible={'tf':('phase','mag'),'rta':('rta',),'all':('phase','mag','coh','rta'),'impulse':()}[mode]
         self.visible_plots=visible
         for k,pane in self.panes.items(): pane.setVisible(k in visible)
@@ -446,19 +473,100 @@ class Window(Q.QMainWindow):
         for k,yrange in [('phase',(-180,180)),('mag',(-18,18)),('coh',(0,100)),('rta',(-120,0))]:
             g=self.plots[k]; g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
 
+    def register_plot_cursor(self, plot, kind):
+        pen = pg.mkPen('#839494', width=1, style=C.Qt.PenStyle.DashLine)
+        label_style = {'color': '#ecf2f1', 'fill': '#222a2d'}
+        vertical = pg.InfiniteLine(angle=90, pen=pen, label=' ', labelOpts=dict(label_style, position=.06))
+        horizontal = pg.InfiniteLine(angle=0, pen=pen, label=' ', labelOpts=dict(label_style, position=.88))
+        for line in (vertical, horizontal):
+            line.setZValue(100)
+            line.hide()
+            plot.addItem(line, ignoreBounds=True)
+        self.cursor_guides[kind] = vertical, horizontal
+        viewport = plot.viewport()
+        self.plot_viewports[viewport] = kind
+        viewport.installEventFilter(self)
+        plot.scene().sigMouseMoved.connect(lambda pos: self.read_cursor(kind, pos))
+
+    def eventFilter(self, watched, event):
+        if event.type() == C.QEvent.Type.Leave and self.hovered_plot is not None:
+            if self.plot_viewports.get(watched) == self.hovered_plot:
+                self.hide_plot_cursor()
+        return super().eventFilter(watched, event)
+
+    def hide_plot_cursor(self):
+        self.hovered_plot = None
+        self.cursor_log_frequency = None
+        for vertical, horizontal in self.cursor_guides.values():
+            vertical.hide()
+            horizontal.hide()
+
+    def move_plot_cursor(self, kind, position, x_label, y_label):
+        self.hovered_plot = kind
+        for key, (vertical, horizontal) in self.cursor_guides.items():
+            active = key == kind
+            linked = kind != 'impulse' and key in self.visible_plots
+            vertical.setVisible(active or linked)
+            horizontal.setVisible(active)
+            if active or linked:
+                vertical.setValue(position.x())
+                vertical.label.setVisible(active)
+            if active:
+                vertical.label.setFormat(x_label)
+                horizontal.setValue(position.y())
+                horizontal.label.setFormat(y_label)
+
+    def plot_reference_trace(self):
+        if self.focus_names:
+            return self.focus_names[0]
+        current = self.list.currentItem()
+        if current and current.isSelected() and current.checkState() == C.Qt.CheckState.Checked:
+            row = self.list.row(current)
+            if 0 <= row < len(self.traces):
+                return self.traces[row]
+        if self.live is not None:
+            return self.live
+        return next((trace for row, trace in enumerate(self.traces)
+                     if self.list.item(row).checkState() == C.Qt.CheckState.Checked), None)
+
     def read_cursor(self,k,pos):
+        g = self.impulse if k == 'impulse' else self.plots[k]
+        vb = g.getViewBox()
+        if not vb.sceneBoundingRect().contains(pos):
+            if self.hovered_plot == k:
+                self.hide_plot_cursor()
+            return
         now=time.monotonic()
-        if now-self.last_cursor_at<.05: return
+        if self.hovered_plot == k and now-self.last_cursor_at<.016: return
         self.last_cursor_at=now
-        g=self.plots[k]; vb=g.getViewBox()
-        if not vb.sceneBoundingRect().contains(pos): return
-        x=vb.mapSceneToView(pos).x()
-        if not np.isfinite(x) or not 0<=x<=5: return
+        point = vb.mapSceneToView(pos)
+        x, y = point.x(), point.y()
+        if not np.isfinite([x, y]).all():
+            return
+        if k == 'impulse':
+            self.move_plot_cursor(k, point, f'{x:+.2f} ms', f'{y:+.1f} %')
+            self.cursor.setText(f'CURSOR    {x:+.2f} ms    {y:+.1f} %')
+            return
+        if not 0<=x<=5:
+            self.hide_plot_cursor()
+            return
         hz=10**x
-        if not 20<=hz<=20000: return
-        t=self.focus_names[0] if self.focus_names else self.live
-        i=self.list.currentRow()
-        if t is None and 0<=i<len(self.traces): t=self.traces[i]
+        if not 20<=hz<=20000:
+            self.hide_plot_cursor()
+            return
+        unit = {'mag': 'dB', 'phase': '°', 'coh': '%', 'rta': 'dBFS RMS'}[k]
+        self.move_plot_cursor(k, point, f'{hz:,.1f} Hz', f'{y:.1f} {unit}')
+        self.cursor_log_frequency = x
+        self.update_cursor_readout(k, x)
+
+    def refresh_plot_cursor(self, now):
+        if self.hovered_plot in self.plots and self.cursor_log_frequency is not None and now-self.last_cursor_at >= .05:
+            self.last_cursor_at = now
+            self.update_cursor_readout(self.hovered_plot, self.cursor_log_frequency)
+
+    def update_cursor_readout(self, k, x):
+        hz = 10 ** x
+        t = self.plot_reference_trace()
         if t is None or len(t.f)==0:
             self.cursor.setText(f'CURSOR    {hz:,.1f} Hz'); return
         j=int(np.clip(np.searchsorted(t.f,hz),0,len(t.f)-1))
@@ -486,8 +594,13 @@ class Window(Q.QMainWindow):
         if phase is None:
             faint_phase=plot_value('phase','°',1,dim=True)
             phase=f'{faint_phase} (low coherence)' if faint_phase else '— °'
+        coherence_pct = t.coh[j] * 100
+        if k in ('mag', 'phase') and 'mag' in self.visible_plots:
+            log_freq, displayed = self.coh_overlay.getOriginalDataset()
+            if log_freq is not None and displayed is not None and len(log_freq) > 1 and log_freq[0] <= x <= log_freq[-1]:
+                coherence_pct = np.interp(x, log_freq, displayed)
         rms=plot_value('rta','dBFS RMS',1) or '— dBFS RMS'
-        self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {rms}' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    {t.coh[j]*100:.0f} %')
+        self.cursor.setText(f'CURSOR    {hz:,.1f} Hz    {rms}' if k=='rta' else f'CURSOR    {hz:,.1f} Hz    {mag}    {phase}    Coh {coherence_pct:.0f} %')
 
     def update_meters(self,levels=None):
         for i,meter in enumerate(self.meters):
@@ -791,7 +904,15 @@ class Window(Q.QMainWindow):
         self.render_gap_count=gaps
         interval=33 if now<getattr(self,'render_backoff_until',0.) else 16
         if self.render_timer.interval()!=interval: self.render_timer.setInterval(interval)
-        if self.render_transition.moving(now): self.render_transition.draw(now,self.curves)
+        if self.render_transition.moving(now):
+            self.render_transition.draw(now,self.render_curves)
+            self.refresh_plot_cursor(now)
+
+    def live_transition_duration(self, minimum_interval=0.):
+        hop_seconds = self.engine.dsp.hop / self.engine.fs
+        interval = max(hop_seconds, minimum_interval)
+        motion_scale = 1.0 + min(int(self.average.currentText()), 16) / 10.0
+        return float(np.clip(interval * motion_scale, .20, 2.0))
 
     def set_curve_data(self, curve, kind, frequencies, values, coherence, faint_curve=None, live_key=None):
         bands = self.smoothing[kind].currentData() if kind in self.smoothing else 0
@@ -820,14 +941,12 @@ class Window(Q.QMainWindow):
         else: strong,dim=values,None
         if live_key is not None and self.stable_display.isChecked():
             now=time.monotonic()
+            duration = self.live_transition_duration()
             strong=self.display_average.apply(live_key,frequencies,strong,now,phase)
             if dim is not None and faint_curve is not None: dim=self.display_average.apply((live_key,'dim'),frequencies,dim,now,phase)
-        if live_key is not None and self.stable_display.isChecked():
-            now=time.monotonic()
-            self.render_transition.submit(live_key,curve,frequencies,strong,now,phase)
+            self.render_transition.submit(live_key,curve,frequencies,strong,now,phase,duration=duration)
             if faint_curve is not None and dim is not None:
-                self.render_transition.submit((*live_key,'dim'),faint_curve,frequencies,dim,now,phase)
-            self.render_transition.draw(now,self.curves)
+                self.render_transition.submit((*live_key,'dim'),faint_curve,frequencies,dim,now,phase,duration=duration)
             return
         if phase:
             strong=break_phase_wrap(strong)
@@ -848,6 +967,8 @@ class Window(Q.QMainWindow):
         if self.focus_names is not None: entries=[(ident,t) for ident,t in entries if any(t is focus for focus in self.focus_names)]
         desired={key for key in self.curves if live_only and key[0] != 'live'}
         for id,t in entries:
+            color = LIVE_TRACE_COLOR if id == 'live' else t.color
+            width = 2 if id == 'live' else 1.5
             for k,g in self.plots.items():
                 if k not in self.visible_plots:
                     continue
@@ -855,20 +976,20 @@ class Window(Q.QMainWindow):
                 if k=='phase':
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
                 if key not in self.curves:
-                    self.curves[key] = g.plot(pen=pg.mkPen(t.color, width=1), connect='finite')
+                    self.curves[key] = g.plot(pen=pg.mkPen(color, width=width), connect='finite')
                 elif not live_only:
-                    self.curves[key].setPen(pg.mkPen(t.color, width=1.5 if id == 'live' else 1))
+                    self.curves[key].setPen(pg.mkPen(color, width=width))
                 faint_curve = None
                 if k in ('mag','phase') and self.clarity.value()>0:
                     faint_key = (id, k, 'dim')
                     desired.add(faint_key)
-                    color = pg.mkColor(t.color)
-                    color.setAlpha(115)
+                    faint_color = pg.mkColor(color)
+                    faint_color.setAlpha(115)
                     if faint_key not in self.curves:
-                        self.curves[faint_key] = g.plot(pen=pg.mkPen(color, width=1), connect='finite')
+                        self.curves[faint_key] = g.plot(pen=pg.mkPen(faint_color, width=1.25), connect='finite')
                         self.curves[faint_key].setZValue(-1)
                     elif not live_only:
-                        self.curves[faint_key].setPen(pg.mkPen(color, width=1))
+                        self.curves[faint_key].setPen(pg.mkPen(faint_color, width=1.25))
                     faint_curve = self.curves[faint_key]
                 if k=='rta':
                     if t.synthetic: self.curves[key].setData([],[]); continue
@@ -889,27 +1010,45 @@ class Window(Q.QMainWindow):
                 self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask])
         for key in set(self.curves)-desired: self.plots[key[1]].removeItem(self.curves.pop(key))
         self.update_auxiliary(live_only)
+        now = time.monotonic()
+        if self.render_transition.moving(now):
+            self.render_transition.draw(now, self.render_curves)
+        self.refresh_plot_cursor(now)
 
     def update_auxiliary(self,live_only=False):
-        t=self.focus_names[0] if self.focus_names else self.live
-        row=self.list.currentRow()
-        if t is None and 0<=row<len(self.traces): t=self.traces[row]
+        t = self.plot_reference_trace()
         if t is None:
             self.coh_overlay.setData([],[]); self.impulse_curve.setData([],[]); self.impulse_note.setText('No valid transfer function'); return
+        if live_only and t is not self.live:
+            return
+        animate = live_only and t is self.live and self.stable_display.isChecked()
+        now = time.monotonic()
         if 'mag' in self.visible_plots:
             mask=(t.f>=20)&(t.f<=20000)&np.isfinite(t.coh)
             f=t.f[mask]; values=t.coh[mask]*100
             if len(f)>1:
-                grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),768)
-                values=uniform_filter1d(np.interp(grid,np.log10(f),values),size=9)
-                if live_only and t is self.live and self.stable_display.isChecked(): values=self.display_average.apply('coherence-overlay',grid,values,now=time.monotonic())
-                self.coh_overlay.setData(grid,values)
-            else: self.coh_overlay.setData([],[])
-        now=time.monotonic()
+                # Keep narrow coherence dips visible; Stable display already averages over time.
+                grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),3072)
+                values=np.interp(grid,np.log10(f),values)
+                if animate:
+                    values = self.display_average.apply('coherence-overlay', grid, values, now)
+                    self.render_transition.submit('coherence-overlay', self.coh_overlay, grid, values, now,
+                                                  duration=self.live_transition_duration())
+                else:
+                    self.coh_overlay.setData(grid,values)
+            else:
+                self.render_transition.discard('coherence-overlay')
+                self.coh_overlay.setData([],[])
         if self.impulse_pane.isHidden() or (live_only and now-self.last_impulse_at<.5): return
         self.last_impulse_at=now
         ms,y=impulse_preview(t)
-        self.impulse_curve.setData(ms,y); self.impulse_curve.setPen(pg.mkPen(t.color,width=1))
+        if animate and len(ms):
+            self.render_transition.submit('impulse-preview', self.impulse_curve, ms, y, now,
+                                          duration=self.live_transition_duration(minimum_interval=.5))
+        else:
+            self.render_transition.discard('impulse-preview')
+            self.impulse_curve.setData(ms,y)
+        self.impulse_curve.setPen(pg.mkPen(LIVE_TRACE_COLOR if t is self.live else t.color, width=1.5))
         self.impulse_note.setText(t.name+f' | compensation {t.delay_samples*1000/t.fs:+.3f} ms · residual peak {ms[np.argmax(abs(y))]:+.3f} ms (estimate)' if len(ms) else 'Insufficient coherent data for impulse preview')
     def trace_menu(self):
         menu=Q.QMenu(self)
@@ -918,6 +1057,26 @@ class Window(Q.QMainWindow):
         menu.addAction('Select all',self.list.selectAll)
         menu.addAction('Clear selection',self.list.clearSelection)
         menu.exec(self.list.mapToGlobal(self.list.rect().topRight()))
+
+    def trace_context_menu(self, position):
+        item = self.list.itemAt(position)
+        if item is None:
+            return
+        row = self.list.row(item)
+        menu = Q.QMenu(self)
+        menu.addAction(self.language_ui.tr_text('Change color…'), lambda: self.choose_trace_color(row))
+        menu.exec(self.list.viewport().mapToGlobal(position))
+
+    def choose_trace_color(self, row=None):
+        row = self.list.currentRow() if row is None else row
+        if not 0 <= row < len(self.traces):
+            return
+        trace = self.traces[row]
+        title = self.language_ui.tr_text('Trace color')
+        color = Q.QColorDialog.getColor(pg.mkColor(trace.color), self, title)
+        if color.isValid() and trace.color != color.name():
+            trace.color = color.name()
+            self.list.item(row).setForeground(color)
 
     def set_all_trace_visibility(self,visible):
         self.list.blockSignals(True)
