@@ -9,10 +9,34 @@ from auto_cross import analyze, RCF_MODELS, TARGETS, complex_samples
 from dsp import eq_curve
 import advisor
 
+CROSS_STYLE = """
+QDialog#crossDialog { background:#202020; color:#eeeeee; }
+QDialog#crossDialog QWidget { font-family:'Segoe UI'; font-size:13px; color:#eeeeee; background:transparent; }
+QDialog#crossDialog QLabel#crossTitle { font-size:17px; font-weight:700; padding:4px 0; }
+QDialog#crossDialog QLabel#crossMuted { color:#c3c3c3; font-size:12px; }
+QDialog#crossDialog QLabel#crossStage { color:#e5e5e5; font-weight:600; padding:6px 0; }
+QDialog#crossDialog QPushButton { background:#2c2c2c; border:1px solid #464646; border-radius:7px; padding:9px 13px; color:#eeeeee; }
+QDialog#crossDialog QPushButton:hover { background:#373737; border-color:#727272; }
+QDialog#crossDialog QPushButton:disabled { background:#292929; color:#a0a0a0; border-color:#292929; }
+QDialog#crossDialog QPushButton#crossAction { background:#e5e5e5; color:#202020; border:0; border-radius:18px; font-weight:700; min-height:22px; }
+QDialog#crossDialog QPushButton#crossAction:disabled { background:#292929; color:#a0a0a0; }
+QDialog#crossDialog QPushButton#dropSlot { background:#222222; border:1px solid #454545; border-radius:9px; font-size:13px; padding:13px; }
+QDialog#crossDialog QPushButton#dropSlot:hover { border-color:#9b9b9b; background:#292929; }
+QDialog#crossDialog QPushButton#dropSlot[loaded="true"] { border-color:#609883; background:#26312e; }
+QDialog#crossDialog QTabBar::tab { background:transparent; color:#a9a9a9; border:0; padding:10px 16px; font-weight:600; }
+QDialog#crossDialog QTabBar::tab:selected { color:#f5f5f5; border-bottom:2px solid #dedede; }
+QDialog#crossDialog QComboBox, QDialog#crossDialog QLineEdit { background:#292929; color:#eee; border:1px solid #4b4b4b; border-radius:6px; padding:6px; }
+QDialog#crossDialog QComboBox QAbstractItemView { background:#292929; color:#eee; selection-background-color:#454545; }
+QDialog#crossDialog QFrame#emptyPlot { background:#222222; border:1px solid #454545; border-radius:8px; }
+QDialog#crossDialog QPlainTextEdit { background:#252525; border:1px solid #454545; border-radius:7px; padding:7px; color:#eee; }
+QDialog#crossDialog QCheckBox { spacing:8px; color:#eee; }
+QDialog#crossDialog QCheckBox::indicator { width:17px; height:17px; border:1px solid #929292; border-radius:3px; background:#252525; }
+QDialog#crossDialog QCheckBox::indicator:checked { background:#66b79c; border:1px solid #b6e2d2; }
+"""
 class DropSlot(Q.QPushButton):
     def __init__(self,role,wizard):
         super().__init__('＋ '+role+' · Kéo thả / chọn file')
-        self.role=role; self.wizard=wizard; self.setAcceptDrops(True); self.setMinimumHeight(55)
+        self.role=role; self.wizard=wizard; self.setAcceptDrops(True); self.setMinimumHeight(145); self.setObjectName('dropSlot'); self.setSizePolicy(Q.QSizePolicy.Policy.Expanding,Q.QSizePolicy.Policy.Fixed); self.setCursor(C.Qt.CursorShape.PointingHandCursor)
         self.clicked.connect(lambda:self.wizard.choose_capture(role))
     def dragEnterEvent(self,event):
         if event.mimeData().hasUrls() or event.source() is self.wizard.w.list:event.acceptProposedAction()
@@ -30,38 +54,45 @@ class DropSlot(Q.QPushButton):
 class CrossWizard(Q.QDialog):
     def __init__(self, parent):
         super().__init__(parent)
-        self.w=parent; self.setWindowTitle('Auto Cross / Auto EQ'); self.resize(850,680)
+        self.w=parent; self.setObjectName('crossDialog'); self.setStyleSheet(CROSS_STYLE); self.setWindowTitle('Auto Cross / Auto EQ'); self.resize(850,620); self.setMinimumWidth(680)
         self.engine=None; self.locked=None; self.epoch=None; self.traces={}; self.pending=None; self.step=0; self.result=None
-        layout=Q.QVBoxLayout(self)
-        bar=Q.QHBoxLayout(); layout.addLayout(bar)
-        self.source=Q.QComboBox(); self.source.addItems(['Dữ liệu đã lưu','Đo trực tiếp']); bar.addWidget(self.source)
-        self.mode=Q.QComboBox(); self.mode.addItems(['2-Way: FULL + SUB','3-Way: LOW + MID + HIGH']); bar.addWidget(self.mode)
-        self.target=Q.QComboBox(); self.target.addItems(list(TARGETS)); bar.addWidget(self.target)
-        self.environment=Q.QComboBox(); self.environment.addItems(list(advisor.PROFILES)); self.environment.setCurrentText('Indoor / reflective'); bar.addWidget(self.environment)
-        self.models=Q.QHBoxLayout(); layout.addLayout(self.models)
-        self.import_panel=Q.QWidget(); self.import_layout=Q.QVBoxLayout(self.import_panel); layout.addWidget(self.import_panel)
+        layout=Q.QVBoxLayout(self); layout.setContentsMargins(18,16,18,16); layout.setSpacing(11)
+        self.title=Q.QLabel('AUTO CROSS / AUTO EQ'); self.title.setObjectName('crossTitle'); layout.addWidget(self.title)
+        self.mode=Q.QTabBar(); self.mode.addTab('2-Way'); self.mode.addTab('3-Way'); self.mode.setExpanding(False); layout.addWidget(self.mode)
+        self.source=Q.QTabBar(); self.source.addTab('Dữ liệu đã lưu'); self.source.addTab('Đo trực tiếp'); self.source.setExpanding(False); layout.addWidget(self.source)
+        self.options=Q.QWidget(); opt=Q.QVBoxLayout(self.options); opt.setContentsMargins(0,0,0,0); opt.setSpacing(6)
+        bar=Q.QHBoxLayout(); opt.addLayout(bar)
+        bar.addWidget(Q.QLabel('Target')); self.target=Q.QComboBox(); self.target.addItems(list(TARGETS)); bar.addWidget(self.target,1)
+        bar.addWidget(Q.QLabel('Môi trường')); self.environment=Q.QComboBox(); self.environment.addItems(list(advisor.PROFILES)); self.environment.setCurrentText('Indoor / reflective'); bar.addWidget(self.environment,2)
+        self.models=Q.QHBoxLayout(); opt.addLayout(self.models)
+        layout.addWidget(self.options)
+        self.import_panel=Q.QWidget(); self.import_layout=Q.QVBoxLayout(self.import_panel); self.import_layout.setContentsMargins(0,0,0,0); self.import_layout.setSpacing(7); layout.addWidget(self.import_panel)
         self.slots_row=Q.QHBoxLayout(); self.import_layout.addLayout(self.slots_row)
-        self.image_note=Q.QLabel(); self.image_note.setWordWrap(True); self.import_layout.addWidget(self.image_note)
+        self.image_note=Q.QLabel(); self.image_note.setWordWrap(True); self.image_note.setObjectName('crossMuted'); self.import_layout.addWidget(self.image_note)
         self.image_btn=Q.QPushButton('Xem ảnh tham khảo'); self.image_btn.clicked.connect(self.view_image); self.import_layout.addWidget(self.image_btn)
         self.images={}; self.slots={}
-        self.stage=Q.QLabel(); self.stage.setObjectName('heading'); layout.addWidget(self.stage)
+        self.stage=Q.QLabel(); self.stage.setObjectName('crossStage'); layout.addWidget(self.stage)
         self.instructions=Q.QLabel(); self.instructions.setWordWrap(True); layout.addWidget(self.instructions)
         self.confirm=Q.QCheckBox('Đã thực hiện thao tác và giữ nguyên gain, mic, REF'); layout.addWidget(self.confirm)
         row=Q.QHBoxLayout(); layout.addLayout(row)
         self.run=Q.QPushButton('Start / Stop'); self.run.clicked.connect(self.transport); row.addWidget(self.run)
         self.noise=Q.QPushButton('Pink Noise'); self.noise.clicked.connect(self.toggle_noise); row.addWidget(self.noise)
-        self.action=Q.QPushButton(); self.action.setObjectName('accent'); self.action.clicked.connect(self.act); row.addWidget(self.action,1)
+        self.action=Q.QPushButton(); self.action.setObjectName('crossAction'); self.action.clicked.connect(self.act); row.addWidget(self.action,1)
         self.back=Q.QPushButton('Quay lại'); self.back.clicked.connect(self.previous); row.addWidget(self.back)
         self.reset=Q.QPushButton('Làm lại'); self.reset.clicked.connect(self.restart); row.addWidget(self.reset)
-        self.status=Q.QLabel(); self.status.setWordWrap(True); layout.addWidget(self.status)
+        self.status=Q.QLabel(); self.status.setWordWrap(True); self.status.setObjectName('crossMuted'); layout.addWidget(self.status)
+        self.empty=Q.QFrame(); self.empty.setObjectName('emptyPlot'); empty=Q.QVBoxLayout(self.empty); empty.setContentsMargins(16,22,16,22)
+        self.empty_label=Q.QLabel('Phase / Magnitude / Coherence\nBiểu đồ xuất hiện khi có dữ liệu'); self.empty_label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); self.empty_label.setObjectName('crossMuted'); empty.addWidget(self.empty_label); layout.addWidget(self.empty,1)
         self.phase=pg.PlotWidget(); self.mag=pg.PlotWidget()
         for plot,label in ((self.phase,'Phase (°)'),(self.mag,'Magnitude (dB)')):
-            plot.setBackground('#080e14'); plot.setLogMode(x=True,y=False); plot.showGrid(x=True,y=True,alpha=.2); plot.setLabel('left',label); plot.setXRange(np.log10(20),np.log10(20000),padding=0); plot.addLegend(); plot.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (20,31.5,63,125,250,500,1000,2000,4000,8000,16000)]]); layout.addWidget(plot,1)
+            plot.setBackground('#191919'); plot.setLogMode(x=True,y=False); plot.showGrid(x=True,y=True,alpha=.2); plot.setLabel('left',label); plot.setXRange(np.log10(20),np.log10(20000),padding=0); plot.addLegend(); plot.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (20,31.5,63,125,250,500,1000,2000,4000,8000,16000)]]); layout.addWidget(plot,1)
         self.phase.setYRange(-180,180,padding=0); self.mag.setYRange(-30,20,padding=0)
         self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMaximumHeight(175); layout.addWidget(self.report)
         self.copy=Q.QPushButton('Sao chép kết quả'); self.copy.clicked.connect(lambda:Q.QApplication.clipboard().setText(self.report.toPlainText())); layout.addWidget(self.copy)
-        self.source.currentIndexChanged.connect(self.restart); self.mode.currentIndexChanged.connect(self.restart); self.target.currentIndexChanged.connect(self.invalidate); self.environment.currentIndexChanged.connect(self.invalidate)
+        self.source.currentChanged.connect(self.restart); self.mode.currentChanged.connect(self.restart); self.target.currentIndexChanged.connect(self.invalidate); self.environment.currentIndexChanged.connect(self.invalidate)
         self.timer=C.QTimer(self); self.timer.timeout.connect(self.poll); self.timer.start(200)
+        layout.removeWidget(self.action); layout.addWidget(self.action)
+        layout.removeWidget(self.copy); layout.addWidget(self.copy)
         self.restart()
     def saved_mode(self):return self.source.currentIndex()==0
     def choose_capture(self,role):
@@ -98,12 +129,16 @@ class CrossWizard(Q.QDialog):
         except Exception as ex:self.status.setText(str(ex))
     def update_slots(self):
         for role,slot in self.slots.items():
-            slot.setText(role+' · '+(self.traces[role].name if role in self.traces else self.images[role][0]+' (ảnh)' if role in self.images else 'Kéo thả / chọn file'))
+            loaded=role in self.traces or role in self.images
+            label=self.traces[role].name if role in self.traces else self.images[role][0]+' (ảnh)' if role in self.images else ''
+            slot.setText(role+'\n\n'+('✓ '+label if loaded else '＋\nKéo thả file đường đo hoặc ảnh biểu đồ\nNPZ · CSV · PNG · JPG'))
+            slot.setProperty('loaded',loaded); slot.style().unpolish(slot); slot.style().polish(slot)
         self.image_note.setText('Ảnh chỉ dùng đối chiếu trực quan; chưa trích xuất đường đo. Cần dữ liệu số để tính delay / EQ.' if self.images else 'Kéo Capture từ danh sách bên trái hoặc chọn NPZ / CSV.')
         self.image_btn.setVisible(bool(self.images))
         if self.saved_mode():
             self.confirm.setChecked(False); self.action.setEnabled(set(self.traces)==set(self.roles()))
-            self.status.setText(f'{len(self.traces)}/{len(self.roles())} đường đo đã nạp')
+            self.status.setText(f'{len(self.traces)}/{len(self.roles())} đường đo đã nạp' if self.traces or self.images else '')
+            self.refresh_visibility()
     def view_image(self):
         if not self.images:return
         role,ok=Q.QInputDialog.getItem(self,'Ảnh tham khảo','Loa',list(self.images),0,False)
@@ -130,6 +165,18 @@ class CrossWizard(Q.QDialog):
     def invalidate(self,*_):
         self.result=None
         if self.saved_mode() or self.step>=len(self.roles())+2:self.report.clear(); self.draw()
+    def refresh_visibility(self):
+        ready=bool(self.traces)
+        self.empty.setVisible(not ready)
+        self.phase.setVisible(ready); self.mag.setVisible(ready)
+        self.report.setVisible(bool(self.result)); self.copy.setVisible(bool(self.result))
+        if self.saved_mode():
+            self.options.setVisible(ready); self.confirm.setVisible(ready)
+            self.stage.hide(); self.instructions.hide(); self.reset.setVisible(ready or bool(self.images))
+        else:
+            self.options.show(); self.stage.show(); self.instructions.show(); self.reset.show()
+            self.empty_label.setText('Đặt micro và kiểm tra tín hiệu' if self.step==0 else 'Chờ dữ liệu đo hợp lệ')
+        if self.saved_mode():self.empty_label.setText('Phase / Magnitude / Coherence\nBiểu đồ xuất hiện khi có dữ liệu')
     def refresh_stage(self):
         roles=self.roles(); final=len(roles)+2
         saved=self.saved_mode()
@@ -152,7 +199,7 @@ class CrossWizard(Q.QDialog):
         else:
             msg='Đề xuất từ đáp tuyến hiện tại. Không tự chỉnh DSP. Đo lại sau khi đổi crossover hoặc PEQ.'
             action='Phân tích'
-        self.instructions.setText(msg); self.action.setText(action); self.action.setEnabled(True); self.back.setEnabled(self.step>0); self.status.clear()
+        self.instructions.setText(msg); self.action.setText(action); self.action.setEnabled(True); self.back.setEnabled(self.step>0); self.status.clear(); self.refresh_visibility()
     def previous(self):
         if self.pending:return
         self.step=max(0,self.step-1)
@@ -231,7 +278,7 @@ class CrossWizard(Q.QDialog):
         snapshot=t.clone(role+' / '+self.model_fields[role].currentText(),['#eac56b','#5dd6b1','#a4aff7'][self.roles().index(role)]); snapshot.role=role; self.traces[role]=snapshot
         self.pending=None; self.step+=1; self.refresh_stage(); self.draw()
     def draw(self):
-        self.phase.clear(); self.mag.clear()
+        self.refresh_visibility(); self.phase.clear(); self.mag.clear()
         for t in self.traces.values():
             m=(t.f>=20)&(t.f<=20000)&(t.coh>=.8)
             f=t.f[t.f>0]; good=m[t.f>0]
@@ -265,7 +312,7 @@ class CrossWizard(Q.QDialog):
             total=20*np.log10(np.maximum(abs(np.sum(values,axis=0)),1e-12))
             self.mag.plot(f,np.where(good,total,np.nan),pen=pg.mkPen(color,width=1.5),name=label,connect='finite')
         lines.append('Đường nét đứt: PEQ dự kiến. Tổng chỉ vẽ tại vùng tất cả đường đo đủ coherence.')
-        self.report.setPlainText('\n'.join(lines))
+        self.report.setPlainText('\n'.join(lines)); self.refresh_visibility()
     def closeEvent(self,event):
         self.pending=None; self.action.setEnabled(True)
         if self.w.noise_play.isChecked():self.w.noise_play.setChecked(False)
