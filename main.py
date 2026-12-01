@@ -18,7 +18,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.7.1')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.7.2')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -28,7 +28,7 @@ class Window(Q.QMainWindow):
         menu=self.menuBar()
         file_menu=menu.addMenu('File'); file_menu.addAction('Open session',self.load); file_menu.addAction('Save session',self.save); file_menu.addAction('Export CSV',self.export); file_menu.addSeparator(); file_menu.addAction('Exit',self.close)
         config=menu.addMenu('Config'); config.addAction('Refresh devices',self.refresh); config.addAction('Driver Manager',self.driver_dialog)
-        view=menu.addMenu('View'); view.addAction('Transfer Function',lambda:self.set_view('tf')); view.addAction('Spectrum',lambda:self.set_view('rta')); view.addAction('Spectrograph',self.open_spectrograph); view.addAction('All plots',lambda:self.set_view('all')); view.addAction('Reset zoom',self.reset_zoom)
+        view=menu.addMenu('View'); view.addAction('Transfer Function',lambda:self.set_view('tf')); view.addAction('Spectrum',lambda:self.set_view('rta')); view.addAction('Spectrograph',self.open_spectrograph); view.addAction('All plots',lambda:self.set_view('all')); view.addAction('Reset zoom',self.reset_zoom); view.addAction('Timer',self.show_timer)
         brand=self.heading('SMART AUTOPHASE EQ'); bar.addWidget(brand); bar.addSpacing(10)
         self.views=Q.QButtonGroup(self); self.view_buttons={}
         for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
@@ -204,9 +204,6 @@ class Window(Q.QMainWindow):
         t.addStretch()
         self.timer_label=Q.QLabel('00:00'); self.timer_label.setObjectName('muted'); self.timer_label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); self.timer_label.hide(); t.addWidget(self.timer_label)
 
-        bottom_tools=Q.QHBoxLayout(); bottom_tools.setSpacing(2); s.addLayout(bottom_tools)
-        self.button(bottom_tools,'View',self.open_view_menu); self.button(bottom_tools,'Timer',self.show_timer)
-        self.button(s,'Analysis / Report',lambda:self.open_settings(4))
         gen=Q.QFrame(); gen.setObjectName('stripGroup'); s.addWidget(gen)
         gn=Q.QVBoxLayout(gen); gn.setContentsMargins(5,4,5,5); gn.setSpacing(3); gn.addWidget(self.strip_title('Signal Generator'))
         gline=Q.QHBoxLayout(); gline.setSpacing(3); gn.addLayout(gline)
@@ -219,9 +216,8 @@ class Window(Q.QMainWindow):
         self.button(gout,'−',lambda:self.noise_level.stepDown()).setToolTip('Reduce generator level by 1 dB')
         self.button(gout,'+',lambda:self.noise_level.stepUp()).setToolTip('Increase generator level by 1 dB')
         self.output_device=Q.QComboBox(); self.output_device.setPlaceholderText('Select matching output'); self.output_device.setSizeAdjustPolicy(Q.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon); self.output_device.setMinimumContentsLength(10); self.output_device.setToolTip('Choose playback endpoint before Run'); gn.addWidget(self.output_device)
-        self.noise_arm=Q.QCheckBox('Enable generator on Run'); self.noise_arm.setChecked(True); gn.addWidget(self.noise_arm)
         self.generator_note=Q.QLabel('Choose output before Run'); self.generator_note.setObjectName('muted'); self.generator_note.setWordWrap(True); gn.addWidget(self.generator_note)
-        self.output_rows=[]; self.input_rows=[]; self.output_host=None; self.noise_armed_by_host={}; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
+        self.output_rows=[]; self.input_rows=[]; self.device_signature=None; self.manual_input=False; self.manual_output=False; self.last_device_scan=0.; self.device_change_pending=False
 
         self.spectro=None; self.spectro_last_slot=None; self.spectro_last_trace=None; self.spectro_epoch=None
         self.settings=Q.QDialog(self); self.settings.setWindowTitle('Smart AutoPhase EQ — Configuration / Analysis'); self.settings.resize(620,480)
@@ -246,12 +242,12 @@ class Window(Q.QMainWindow):
         self.ref=Q.QSpinBox(); self.mic=Q.QSpinBox(); self.ref.setRange(1,2); self.mic.setRange(1,2); self.ref.setValue(2); self.mic.setValue(1)
         row=Q.QHBoxLayout(); routing.addLayout(row); field(row,'MIC — Measurement',self.mic); field(row,'REF — Reference',self.ref)
         self.ref.setToolTip('Reference (electrical loopback)'); self.mic.setToolTip('Measurement (microphone)')
-        self.noise_pair=Q.QCheckBox('Also send to paired output (REF loopback)')
-        self.noise_pair.setToolTip('Confirm the physical wiring: OUT 1 to line IN 2, OUT 2 to loudspeaker. Output stays muted until On.')
+        self.output_route=Q.QComboBox(); self.output_route.addItem('Speaker + REF loopback',True); self.output_route.addItem('Speaker only',False)
+        self.output_route.setToolTip('Paired output also carries pink noise. Connect the paired output to a line input with phantom power off; lower loudspeaker gain before enabling.')
         # Reparent the actual controls instead of maintaining a second set.
-        gn.removeWidget(self.output_device); gn.removeWidget(self.noise_arm); gout.removeWidget(self.noise_output)
+        gn.removeWidget(self.output_device); gout.removeWidget(self.noise_output)
         row=Q.QHBoxLayout(); routing.addLayout(row); field(row,'Output device',self.output_device); field(row,'Speaker output',self.noise_output)
-        routing.addWidget(self.noise_pair); routing.addWidget(self.noise_arm)
+        row=Q.QHBoxLayout(); routing.addLayout(row); field(row,'Output routing',self.output_route)
         self.swap_btn=Q.QPushButton(self.settings); self.swap_btn.hide()
         self.wiring_preset=Q.QPushButton(self.settings); self.wiring_preset.hide()
         self.route_btn=self.button(tools,'Check',self.check_routing); self.route_btn.setToolTip('Check routing / delay (no change)'); self.route_btn.setEnabled(False)
@@ -265,9 +261,10 @@ class Window(Q.QMainWindow):
                 acquisition.removeWidget(widget); widget.deleteLater()
         row=Q.QHBoxLayout(); measurement.addLayout(row); field(row,'Sample rate (Hz)',self.fs); field(row,'FFT size',self.n)
         m.addStretch()
-        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_arm,self.noise_output,self.noise_pair,self.output_device,self.swap_btn,self.wiring_preset]
+        self.controls=[self.device,self.ref,self.mic,self.fs,self.n,self.noise_output,self.output_route,self.output_device,self.swap_btn,self.wiring_preset]
         self.output_device.currentIndexChanged.connect(self.output_channels)
-        self.noise_arm.toggled.connect(self.output_channels)
+        self.output_route.currentIndexChanged.connect(self.output_channels)
+        self.noise_output.valueChanged.connect(self.output_channels)
         self.ref.valueChanged.connect(lambda _:self.ensure_distinct_channels(self.ref,self.mic))
         self.mic.valueChanged.connect(lambda _:self.ensure_distinct_channels(self.mic,self.ref))
         eq=Q.QWidget(); tabs.addTab(eq,'EQ / Phase')
@@ -577,20 +574,19 @@ class Window(Q.QMainWindow):
     def channels(self,*_):
         d=self.device.currentData(); mx=d[1] if d else 2; self.ref.setMaximum(mx); self.mic.setMaximum(mx)
         old=self.output_device.currentData(); old_name=self.output_device.currentText(); host=d[3] if d else None
-        if host!=self.output_host:
-            if self.output_host is not None: self.noise_armed_by_host[self.output_host]=self.noise_arm.isChecked()
-            self.output_host=host; self.noise_arm.blockSignals(True)
-            self.noise_arm.setChecked(self.noise_armed_by_host.get(host,bool(host and 'WASAPI' in host.upper())))
-            self.noise_arm.blockSignals(False)
         row=next((r for r in self.input_rows if d and r[0]==d[0]),None)
         candidates,matched=device_detection.output_candidates(row,self.output_rows)
+        input_only=self.manual_output and self.output_device.currentIndex()>=0 and old is None
         self.output_device.blockSignals(True); self.output_device.clear()
         for idx,n,h,name,default in candidates: self.output_device.addItem(name,(idx,n,h))
+        self.output_device.addItem('Input only (external generator)',None)
         self.output_device.setCurrentIndex(-1)
         manual_matches=[x for x in candidates if old and x[2]==old[2] and x[3]==old_name]
         chosen=manual_matches[0][0] if self.manual_output and len(manual_matches)==1 else matched[0] if matched else None
-        for i in range(self.output_device.count()):
-            if self.output_device.itemData(i)[0]==chosen: self.output_device.setCurrentIndex(i); break
+        if input_only: self.output_device.setCurrentIndex(self.output_device.count()-1)
+        else:
+            for i in range(self.output_device.count()-1):
+                if self.output_device.itemData(i)[0]==chosen: self.output_device.setCurrentIndex(i); break
         self.output_device.blockSignals(False); self.output_channels()
         if row:
             label=device_detection.vendor(row[4]) or row[4]
@@ -599,15 +595,26 @@ class Window(Q.QMainWindow):
         else:
             self.detect_note.setText('No dedicated 2-channel sound card detected. Connect the interface and allow Windows to recognize it. Manual input selection remains available.')
 
+    def paired_output(self):
+        d=self.output_device.currentData()
+        return bool(d and self.output_route.currentData() and ((self.noise_output.value()-1)^1)<d[1])
+
     def output_channels(self,*_):
         d=self.output_device.currentData(); outputs=d[1] if d else 0
         idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
-        self.noise_output.setMaximum(max(2,outputs) if not outputs else outputs)
-        self.output_device.setEnabled(idle and self.output_device.count()>0); self.noise_arm.setEnabled(idle and outputs>0)
-        self.noise_output.setEnabled(idle and outputs>0 and self.noise_arm.isChecked())
-        self.noise_pair.setEnabled(idle and outputs>1 and self.noise_arm.isChecked())
+        blocker=C.QSignalBlocker(self.noise_output)
+        self.noise_output.setMaximum(max(1,outputs) if outputs else 2)
+        del blocker
+        self.output_device.setEnabled(idle and self.output_device.count()>0)
+        self.noise_output.setEnabled(idle and outputs>0)
+        self.output_route.setEnabled(idle and outputs>1 and ((self.noise_output.value()-1)^1)<outputs)
         if self.audio_state=='idle':
-            self.generator_note.setText('Select matching output' if not outputs and self.output_device.count() else 'No matching audio output' if not outputs else 'Ready · Run, then On' if self.noise_arm.isChecked() else 'Enable generator before Run')
+            if not outputs:
+                note='Input only (external generator)' if self.output_device.currentIndex()>=0 else 'Select matching output'
+            else:
+                ch=self.noise_output.value(); partner=((ch-1)^1)+1
+                note=f'OUT {ch} + REF OUT {partner} · Run, then On' if self.paired_output() else f'OUT {ch} · Run, then On'
+            self.generator_note.setText(note)
         if d: self.output_device.setToolTip(self.output_device.currentText())
 
     def set_noise(self, playing):
@@ -645,16 +652,16 @@ class Window(Q.QMainWindow):
                 self.asio_confirmed=True
             self.confirm_pair.setChecked(False)
             output=self.output_device.currentData()
-            noise_output=self.noise_output.value()-1 if not demo and self.noise_arm.isChecked() and output else None
+            noise_output=self.noise_output.value()-1 if not demo and output else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
             eng.dsp.average_depth=int(self.average.currentText()); self.clear_rms(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
             logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s REF=%s MIC=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None,self.ref.value(),self.mic.value())
             self.route_note.setText(f'REF input {self.ref.value()} / MIC input {self.mic.value()}. Run Check routing with broadband signal present.')
-            eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.noise_pair.isChecked(),output_device=output[0] if noise_output is not None else None)
+            eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.paired_output(),output_device=output[0] if noise_output is not None else None)
             if eng.stream is not None: logging.info('Opened stream: sample rate=%s latency=%s',eng.stream.samplerate,eng.stream.latency)
             self.engine=eng; self.demo=demo; self.live=None; self.last=None; self.delay.setValue(0); self.audio_state='running'; self.clear_eq()
             self.noise_play.setEnabled(noise_output is not None)
-            self.generator_note.setText('Demo · no output' if demo else 'Muted · press On' if eng.generator_available else 'Stop, select output & enable generator')
+            self.generator_note.setText('Demo · no output' if demo else 'Muted · press On' if eng.generator_available else 'Stop, select output')
             self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
         except Exception as e:
             logging.exception('Audio start failed')
@@ -662,7 +669,7 @@ class Window(Q.QMainWindow):
                 try: eng.stop()
                 except Exception: self.audio_fault=True; logging.exception('Failed startup cleanup')
             self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
-            self.err(str(e)+(' — restart application before using audio again' if self.audio_fault else ' — check input/output sample rate and routing; for input-only measurement disable generator before Run.' if not demo else ''))
+            self.err(str(e)+(' — restart application before using audio again' if self.audio_fault else ' — check input/output sample rate and routing; for input-only measurement select Input only before Run.' if not demo else ''))
         finally:
             if self.audio_state=='starting': self.audio_state='idle'
             self.sync_audio_buttons()
@@ -700,7 +707,7 @@ class Window(Q.QMainWindow):
         out=self.output_device.currentData()
         if not out or out[1]<2: return self.err('Connect a matching two-channel output device first')
         if Q.QMessageBox.question(self,'Loopback wiring','Confirm: IN 1 = measurement microphone; OUT 1 connects to line IN 2 (no phantom power); OUT 2 connects to loudspeaker. Turn down the loudspeaker level. Set this routing?')!=Q.QMessageBox.StandardButton.Yes:return
-        blockers=[C.QSignalBlocker(self.ref),C.QSignalBlocker(self.mic)]; self.ref.setValue(2); self.mic.setValue(1); blockers.clear(); self.noise_output.setValue(2); self.noise_pair.setChecked(True); self.noise_arm.setChecked(True)
+        blockers=[C.QSignalBlocker(self.ref),C.QSignalBlocker(self.mic)]; self.ref.setValue(2); self.mic.setValue(1); blockers.clear(); self.noise_output.setValue(2); self.output_route.setCurrentIndex(0)
         self.noise_level.setValue(-10); self.confirm_pair.setChecked(False); self.live=None; self.last=None; self.clear_eq()
         self.route_note.setText('Preset applied. Generator remains muted until Run then On.')
 
