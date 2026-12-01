@@ -18,16 +18,16 @@ QDialog#crossDialog QLabel#crossStage { color:#e5e5e5; font-weight:600; padding:
 QDialog#crossDialog QPushButton { background:#2c2c2c; border:1px solid #464646; border-radius:7px; padding:9px 13px; color:#eeeeee; }
 QDialog#crossDialog QPushButton:hover { background:#373737; border-color:#727272; }
 QDialog#crossDialog QPushButton:disabled { background:#292929; color:#a0a0a0; border-color:#292929; }
-QDialog#crossDialog QPushButton#crossAction { background:#e5e5e5; color:#202020; border:0; border-radius:18px; font-weight:700; min-height:22px; }
+QDialog#crossDialog QPushButton#crossAction { background:#e5e5e5; color:#202020; border:0; border-radius:5px; font-weight:700; min-height:22px; }
 QDialog#crossDialog QPushButton#crossAction:disabled { background:#292929; color:#a0a0a0; }
-QDialog#crossDialog QPushButton#dropSlot { background:#222222; border:1px solid #454545; border-radius:9px; font-size:13px; padding:13px; }
+QDialog#crossDialog QPushButton#dropSlot { background:#222222; border:1px solid #454545; border-radius:6px; font-size:13px; padding:13px; }
 QDialog#crossDialog QPushButton#dropSlot:hover { border-color:#9b9b9b; background:#292929; }
 QDialog#crossDialog QPushButton#dropSlot[loaded="true"] { border-color:#609883; background:#26312e; }
 QDialog#crossDialog QTabBar::tab { background:transparent; color:#a9a9a9; border:0; padding:10px 16px; font-weight:600; }
 QDialog#crossDialog QTabBar::tab:selected { color:#f5f5f5; border-bottom:2px solid #dedede; }
 QDialog#crossDialog QComboBox, QDialog#crossDialog QLineEdit { background:#292929; color:#eee; border:1px solid #4b4b4b; border-radius:6px; padding:6px; }
 QDialog#crossDialog QComboBox QAbstractItemView { background:#292929; color:#eee; selection-background-color:#454545; }
-QDialog#crossDialog QFrame#emptyPlot { background:#222222; border:1px solid #454545; border-radius:8px; }
+QDialog#crossDialog QFrame#emptyPlot { background:#222222; border:1px solid #454545; border-radius:6px; }
 QDialog#crossDialog QPlainTextEdit { background:#252525; border:1px solid #454545; border-radius:7px; padding:7px; color:#eee; }
 QDialog#crossDialog QCheckBox { spacing:8px; color:#eee; }
 QDialog#crossDialog QCheckBox::indicator { width:17px; height:17px; border:1px solid #929292; border-radius:3px; background:#252525; }
@@ -36,7 +36,7 @@ QDialog#crossDialog QCheckBox::indicator:checked { background:#66b79c; border:1p
 class DropSlot(Q.QPushButton):
     def __init__(self,role,wizard):
         super().__init__('＋ '+role+' · Kéo thả / chọn file')
-        self.role=role; self.wizard=wizard; self.setAcceptDrops(True); self.setMinimumHeight(145); self.setObjectName('dropSlot'); self.setSizePolicy(Q.QSizePolicy.Policy.Expanding,Q.QSizePolicy.Policy.Fixed); self.setCursor(C.Qt.CursorShape.PointingHandCursor)
+        self.role=role; self.wizard=wizard; self.setAcceptDrops(True); self.setMinimumHeight(125); self.setObjectName('dropSlot'); self.setSizePolicy(Q.QSizePolicy.Policy.Expanding,Q.QSizePolicy.Policy.Fixed); self.setCursor(C.Qt.CursorShape.PointingHandCursor)
         self.clicked.connect(lambda:self.wizard.choose_capture(role))
     def dragEnterEvent(self,event):
         if event.mimeData().hasUrls() or event.source() is self.wizard.w.list:event.acceptProposedAction()
