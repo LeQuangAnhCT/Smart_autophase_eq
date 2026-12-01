@@ -18,7 +18,7 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.7.0')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.7.1')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
@@ -33,7 +33,7 @@ class Window(Q.QMainWindow):
         self.views=Q.QButtonGroup(self); self.view_buttons={}
         for mode,label in [('tf','Transfer Function'),('rta','Spectrum'),('all','All plots')]:
             b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
-            b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
+            b.setObjectName('toolbarTab'); b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
         self.cross_wizard=None
         self.button(bar,'Auto Cross',self.open_auto_cross)
         bar.addStretch()
@@ -174,12 +174,12 @@ class Window(Q.QMainWindow):
         self.average.setToolTip('Exponential spectral average depth; changes reset averaging')
         self.average.currentTextChanged.connect(self.set_average_depth)
         transport=Q.QHBoxLayout(); transport.setSpacing(2); t.addLayout(transport)
-        self.run_btn=self.button(transport,'Start',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setObjectName('transport')
-        self.stop_btn=self.button(transport,'Stop',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
+        self.run_btn=self.button(transport,'Start',lambda:self.start(False)); self.run_btn.setToolTip('Run hardware measurement'); self.run_btn.setIcon(self.style().standardIcon(Q.QStyle.StandardPixmap.SP_MediaPlay)); self.run_btn.setObjectName('transport')
+        self.stop_btn=self.button(transport,'Stop',self.stop); self.stop_btn.setToolTip('Stop measurement'); self.stop_btn.setIcon(self.style().standardIcon(Q.QStyle.StandardPixmap.SP_MediaStop)); self.stop_btn.setObjectName('transport'); self.stop_btn.setEnabled(False)
         self.hold_btn=self.button(transport,'Ⅱ',lambda:None); self.hold_btn.setCheckable(True); self.hold_btn.toggled.connect(self.set_hold); self.hold_btn.setToolTip('Hold display and mute internal generator; audio stream remains open'); self.hold_btn.setObjectName('transport'); self.hold_btn.setEnabled(False)
         tools=Q.QHBoxLayout(); tools.setSpacing(2); t.addLayout(tools)
         self.track_btn=self.button(tools,'Track',lambda:None); self.track_btn.setCheckable(True); self.track_btn.toggled.connect(self.set_track); self.track_btn.setEnabled(False); self.track_btn.setToolTip('Automatically track small, stable, high-correlation delay changes')
-        self.button(tools,'Timer',self.show_timer); self.button(tools,'⚙',lambda:self.open_settings(0)).setToolTip('Audio configuration')
+        self.button(tools,'⚙',lambda:self.open_settings(0)).setToolTip('Audio configuration')
 
         self.engine_card=Q.QFrame(); self.engine_card.setObjectName('engineCard'); t.addWidget(self.engine_card)
         ec=Q.QVBoxLayout(self.engine_card); ec.setContentsMargins(5,4,5,4); ec.setSpacing(3)
@@ -199,7 +199,7 @@ class Window(Q.QMainWindow):
         self.apply_btn=self.button(dr,'Set',self.set_delay); self.apply_btn.setToolTip('Apply measurement compensation')
         self.minus_btn=self.button(dr,'−',lambda:self.adjust_delay(-.1)); self.plus_btn=self.button(dr,'+',lambda:self.adjust_delay(.1))
         for w in (self.find_btn,self.apply_btn,self.minus_btn,self.plus_btn): w.setEnabled(False)
-        self.button(t,'+ TF Engine',lambda:self.open_settings(0)).setToolTip('Configure the single supported TF engine; simultaneous engines are not yet supported')
+        self.button(t,'Audio settings',lambda:self.open_settings(0)).setToolTip('Configure the single supported TF engine; simultaneous engines are not yet supported')
         self.demo_btn=self.button(t,'Demo',lambda:self.start(True)); self.demo_btn.setToolTip('Synthetic signal; does not open hardware')
         t.addStretch()
         self.timer_label=Q.QLabel('00:00'); self.timer_label.setObjectName('muted'); self.timer_label.setAlignment(C.Qt.AlignmentFlag.AlignCenter); self.timer_label.hide(); t.addWidget(self.timer_label)
