@@ -1,6 +1,12 @@
 """Vietnamese/English presentation layer. DSP and persisted identifiers stay unchanged."""
 from PySide6 import QtCore as C, QtWidgets as Q
 TRANSLATIONS = {
+  "Speaker + REF loopback": "Loa + tham chiếu REF",
+  "Speaker only": "Chỉ ngõ ra loa",
+  "Output routing": "Định tuyến ngõ ra",
+  "Input only (external generator)": "Chỉ đo (bộ phát ngoài)",
+  "Stop, select output": "Dừng đo và chọn ngõ ra",
+  "Paired output also carries pink noise. Connect the paired output to a line input with phantom power off; lower loudspeaker gain before enabling.": "Ngõ ra ghép cặp cũng phát nhiễu hồng. Nối vào cổng line, tắt phantom power và giảm gain loa trước khi bật phát.",
   "INPUT / OUTPUT": "ĐẦU VÀO / ĐẦU RA",
   "MEASUREMENT SETTINGS": "THÔNG SỐ ĐO",
   "Sound card": "Thiết bị âm thanh",
