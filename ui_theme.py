@@ -53,16 +53,22 @@ QLabel#heading { background:transparent; color:#d2d2d2; padding:7px 9px; font-si
 QLabel#muted { color:#b8b8b8; font-size:11px; }
 QLabel#level { color:#7adbc0; font-family:Consolas; font-size:11px; }
 QLabel#cursor { background:#181818; border:1px solid #414141; color:#dedede; font-family:'Segoe UI'; font-size:14px; padding:8px 11px; border-radius:3px; }
-QPushButton { background:#303030; border:1px solid #494949; border-radius:4px; padding:5px 9px; min-height:20px; color:#eeeeee; }
+QPushButton { background:#303030; border:1px solid #494949; border-radius:2px; padding:4px 9px; min-height:22px; color:#eeeeee; }
 QPushButton:hover { background:#3c3c3c; border-color:#747474; }
 QPushButton:pressed { background:#424242; border-color:#a0a0a0; }
 QPushButton:checked { background:#484848; border-color:#888888; color:#ffffff; }
 QPushButton:disabled { background:#252525; color:#999999; border-color:#303030; }
-QPushButton#accent { background:#414141; border-color:#777777; color:#ffffff; font-weight:bold; }
-QPushButton#accent:hover { background:#505050; }
-QPushButton#transport { font-weight:700; font-size:14px; }
+QPushButton#accent { background:#dadada; border-color:#dadada; color:#202020; font-weight:600; }
+QPushButton#accent:hover { background:#f2f2f2; }
+QPushButton#transport { font-weight:600; font-size:12px; min-height:25px; }
 QPushButton#noiseToggle:checked { background:#ad3445; border-color:#ef6b7b; color:white; }
 QPushButton#modeButton:checked { background:#484848; border-color:#888888; }
+QPushButton:focus { border-color:#b6b6b6; }
+QPushButton#accent:disabled { background:#292929; color:#999999; border-color:#353535; }
+QPushButton#transport:disabled { background:#252525; color:#999999; border-color:#303030; }
+QPushButton#toolbarTab { background:transparent; border:1px solid transparent; border-radius:0; padding:5px 12px; }
+QPushButton#toolbarTab:hover { background:#303030; }
+QPushButton#toolbarTab:checked { background:#303030; border-bottom:2px solid #dddddd; color:#ffffff; }
 QPushButton#tinyButton { min-height:12px; padding:1px; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget, QPlainTextEdit {
     background:#191919; border:1px solid #494949; border-radius:3px; padding:5px; selection-background-color:#4d4d4d; color:#eeeeee;
@@ -88,10 +94,7 @@ QLabel#stripTitle { color:#eeeeee; border-bottom:1px solid #414141; padding:7px;
 QLabel#rmsValue { color:#f5f5f5; font-family:Consolas; font-size:28px; font-weight:bold; }
 QLabel#miniLevel { font-family:Consolas; font-size:10px; color:#c8c8c8; }
 QLabel#engineLed { font-size:18px; color:#888888; }
-QFrame#controlStrip QPushButton { background:#303030; border:1px solid #484848; padding:4px 6px; min-height:21px; font-size:11px; }
-QFrame#controlStrip QPushButton:hover { background:#414141; }
-QFrame#controlStrip QPushButton:checked { background:#484848; color:#ffffff; border-color:#888888; }
-QFrame#controlStrip QPushButton:disabled { background:#252525; color:#999999; }
+QFrame#controlStrip QPushButton { padding:4px 6px; min-height:22px; font-size:12px; }
 QFrame#controlStrip QPushButton#noiseToggle:checked { background:#bd3344; border-color:#ff6574; color:white; }
 QFrame#controlStrip QComboBox, QFrame#controlStrip QSpinBox, QFrame#controlStrip QDoubleSpinBox {
     background:#191919; color:#eeeeee; padding:3px 5px; font-size:11px; border:1px solid #505050;
