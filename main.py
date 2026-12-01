@@ -18,12 +18,12 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('Smart AutoPhase EQ | v0.6.9')
+        self.setWindowTitle('Smart AutoPhase EQ | v0.7.0')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
         root=Q.QWidget(); self.setCentralWidget(root)
-        outer=Q.QVBoxLayout(root); outer.setContentsMargins(5,5,5,5); outer.setSpacing(4)
+        outer=Q.QVBoxLayout(root); outer.setContentsMargins(6,6,6,6); outer.setSpacing(4)
         bar=Q.QHBoxLayout(); bar.setSpacing(4); outer.addLayout(bar)
         menu=self.menuBar()
         file_menu=menu.addMenu('File'); file_menu.addAction('Open session',self.load); file_menu.addAction('Save session',self.save); file_menu.addAction('Export CSV',self.export); file_menu.addSeparator(); file_menu.addAction('Exit',self.close)
@@ -35,7 +35,7 @@ class Window(Q.QMainWindow):
             b=self.button(bar,label,lambda checked=False,m=mode:self.set_view(m))
             b.setCheckable(True); self.views.addButton(b); self.view_buttons[mode]=b
         self.cross_wizard=None
-        self.button(bar,'Auto Cross',self.open_auto_cross).setObjectName('accent')
+        self.button(bar,'Auto Cross',self.open_auto_cross)
         bar.addStretch()
         self.language_button=Q.QPushButton('VI / EN'); bar.addWidget(self.language_button)
         # Transport controls live in the right control strip.
@@ -47,7 +47,7 @@ class Window(Q.QMainWindow):
         session_header=Q.QHBoxLayout(); l.addLayout(session_header); session_header.addWidget(Q.QLabel('Session Data'),1)
         self.button(session_header,'⋯',self.trace_menu).setToolTip('Trace visibility and selection')
         self.list=Q.QListWidget(); self.list.setDragEnabled(True); self.list.setDragDropMode(Q.QAbstractItemView.DragDropMode.DragOnly); self.list.setDefaultDropAction(C.Qt.DropAction.CopyAction); self.list.setTextElideMode(C.Qt.TextElideMode.ElideRight); self.list.setHorizontalScrollBarPolicy(C.Qt.ScrollBarPolicy.ScrollBarAlwaysOff); self.list.setSelectionMode(Q.QAbstractItemView.SelectionMode.ExtendedSelection); self.list.itemChanged.connect(self.redraw); l.addWidget(self.list,1)
-        hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); l.addWidget(hint)
+        hint=Q.QLabel('Check: show trace / Ctrl: multi-select'); hint.setWordWrap(True); hint.setObjectName('muted'); self.list.setToolTip(hint.text()); hint.hide()
         self.role=Q.QComboBox(); self.role.addItems(advisor.ROLES); l.addWidget(self.role)
         self.button(l,'Set role on selected',self.assign_role)
         self.button(l,'Capture',self.capture).setObjectName('accent')
@@ -132,7 +132,7 @@ class Window(Q.QMainWindow):
         self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
         impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
         il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
-        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#000000'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
+        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#121212'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
         style_plot(self.impulse, 'impulse')
         self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
         self.graph_split.insertWidget(0,impulse_pane); self.impulse_pane=impulse_pane
@@ -145,7 +145,7 @@ class Window(Q.QMainWindow):
             self.plots[k].showAxis('right'); self.plots[k].getAxis('right').setWidth(54); self.plots[k].getAxis('right').setStyle(showValues=False)
         split.addWidget(center)
 
-        right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(265); right.setMaximumWidth(350)
+        right=Q.QFrame(); right.setObjectName('controlStrip'); right.setMinimumWidth(265); right.setMaximumWidth(330)
         s=Q.QVBoxLayout(right); s.setContentsMargins(4,4,4,4); s.setSpacing(4)
         self.held=False; self.rms_max=None; self.track_at=0.; self.started_at=None; self.elapsed=0.
         self.modes=Q.QButtonGroup(self)
@@ -302,11 +302,11 @@ class Window(Q.QMainWindow):
         self.report=Q.QPlainTextEdit(); self.report.setReadOnly(True); self.report.setMinimumHeight(150); ll.addWidget(self.report)
         self.button(dl,'Close',self.settings.hide)
         config.addSeparator(); config.addAction('Audio settings',lambda:self.open_settings(0)); config.addAction('EQ / Phase',lambda:self.open_settings(1)); config.addAction('System analysis',lambda:self.open_settings(2)); config.addAction('AI',lambda:self.open_settings(3)); config.addAction('Report',lambda:self.open_settings(4))
-        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([205,1040,300])
+        split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([180,1080,280])
 
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
         self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
-        self.button(footer,'Capture',self.capture); self.button(footer,'Reset Avg',self.reset_average); self.button(footer,'Spectrum View',lambda:self.set_view('rta')); self.button(footer,'TF View',lambda:self.set_view('tf')); self.button(footer,'Reset zoom',self.reset_zoom)
+        self.button(footer,'Reset Avg',self.reset_average); self.button(footer,'Reset zoom',self.reset_zoom)
         self.button(footer,'dB +',lambda:self.zoom_db(.8)); self.button(footer,'dB −',lambda:self.zoom_db(1.25))
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
@@ -362,7 +362,7 @@ class Window(Q.QMainWindow):
             self.spectro=Q.QDialog(self); self.spectro.setWindowTitle('Live Spectrograph — MIC RMS/bin'); self.spectro.resize(840,430)
             layout=Q.QVBoxLayout(self.spectro)
             self.spectro_note=Q.QLabel('60 s history · newest at top · -100 to -20 dBFS RMS/bin · blank = no new FFT'); self.spectro_note.setWordWrap(True); layout.addWidget(self.spectro_note)
-            graph=pg.PlotWidget(); graph.setBackground('#000000'); layout.addWidget(graph,1)
+            graph=pg.PlotWidget(); graph.setBackground('#121212'); layout.addWidget(graph,1)
             graph.setLabel('bottom','Frequency (Hz)'); graph.setLabel('left','Seconds ago')
             graph.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (31.5,63,125,250,500,1000,2000,4000,8000,16000)]])
             graph.setXRange(np.log10(20),np.log10(20000),padding=0); graph.setYRange(-60,0,padding=0); graph.getViewBox().disableAutoRange()
