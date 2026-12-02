@@ -1,0 +1,46 @@
+STAGE 6 - Commercial release preparation (2026-12-02)
+
+The project owner selected a proprietary commercial application license.
+LICENSE documents this choice. THIRD_PARTY_NOTICES and the build inventory
+record the separately licensed dependencies. No release or signing took place.
+
+The version source is smart_autophase/version.py (0.8.0). The title, startup
+log, support report, installer version and manifest use that version.
+The Safe Audio toolbar label and Help actions are localized in Vietnamese and
+English. Support export previews exactly what is saved, uses an atomic local
+write, and never reads log contents or sends a report. Release-page navigation
+opens the browser after confirmation. Updates remain manual.
+
+Verification, Windows x64 / Python 3.12
+  .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+  .venv\Scripts\python.exe -m ruff check smart_autophase tests tools main.py audio.py
+  .venv\Scripts\python.exe -m mypy
+  .venv\Scripts\python.exe -m bandit -c pyproject.toml -r smart_autophase tools -q
+  .venv\Scripts\python.exe tests\run_tests.py
+  $env:QT_QPA_PLATFORM='offscreen'
+  .venv\Scripts\python.exe -m unittest discover -s tests -v
+  .venv\Scripts\python.exe main.py --smoke-test
+  .venv\Scripts\python.exe tools\build_windows.py --output-dir installer-output\qa
+
+Ruff, mypy (14 source files), Bandit and compileall passed.
+Clean test runs: 182/182, both safe runner and direct offscreen discovery.
+Both version launchers print 0.8.0. Source Demo and the final unmodified
+frozen executable passed offscreen Demo smoke. The local Inno compile
+completed. Installer metadata, manifest, SHA-256 and native-file inventory
+were inspected. Qt Virtual Keyboard is absent from the candidate payload.
+The YAML is parseable, and PowerShell parses the installer-smoke script.
+Dev tools are separate from requirements.txt (Ruff and mypy MIT,
+Bandit Apache-2.0, PyInstaller GPL with its distribution exception).
+
+Open validation gates
+  Hosted CI and actual installation/uninstallation on a fresh Windows runner
+  were not run here. The workflow includes those steps. The local candidate
+  is unsigned and intended for internal QA. Hardware performance, 2-3 real
+  interfaces, ASIO/WASAPI soak, REW/Smaart comparison, code signing and
+  legal review of Qt/ASIO, EULA and privacy remain release gates.
+
+Suggested commits, with the associated tests
+  feat: version the app and preview local support exports
+  test: gate Windows builds with Ruff, mypy and Bandit
+  build: package and smoke-test versioned Windows QA installers
+  docs: record proprietary licensing and manual release gates

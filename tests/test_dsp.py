@@ -1,8 +1,8 @@
 import unittest, tempfile, pathlib, sys
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 import numpy as np
-from dsp import Analyzer, Trace, estimate_delay, propose_eq, eq_curve, align_pair
-import storage
+from smart_autophase.core.dsp import Analyzer, Trace, estimate_delay, propose_eq, eq_curve, align_pair
+from smart_autophase.core import storage
 class DSPTests(unittest.TestCase):
     def test_delay_both_signs(self):
         fs=48000; x=np.random.default_rng(4).normal(size=fs*2); lag=600; y=np.r_[np.zeros(lag),x[:-lag]]

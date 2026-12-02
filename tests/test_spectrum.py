@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from spectrum_processing import rms_bin_power,spectrum_values,spectrum_history_row
+from smart_autophase.core.spectrum_processing import rms_bin_power,spectrum_values,spectrum_history_row
 
 class SpectrumTests(unittest.TestCase):
     def test_sine_rms_energy(self):

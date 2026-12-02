@@ -1,6 +1,6 @@
 import unittest
 import json
-from advisor import synthetic_case, SCENARIOS, pair_report, system_report
+from smart_autophase.advisor.analysis import synthetic_case, SCENARIOS, pair_report, system_report
 
 ENV='Outdoor / open air'
 class AdvisorTests(unittest.TestCase):

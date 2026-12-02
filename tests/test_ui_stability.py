@@ -3,10 +3,14 @@ import os, unittest
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ.pop('SD_ENABLE_ASIO',None)
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication
-from main import Window
+from PySide6.QtWidgets import QApplication, QMessageBox
+from smart_autophase.ui.window import Window
 
 class WindowStabilityTests(unittest.TestCase):
+    def close_window(self,w):
+        # Explicitly accept the stage-2 unsaved/running exit confirmation.
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes):
+            w.close()
     @classmethod
     def setUpClass(cls):
         cls.app=QApplication.instance() or QApplication([])
@@ -32,7 +36,7 @@ class WindowStabilityTests(unittest.TestCase):
                 self.assertTrue(w.run_btn.isEnabled())
             w.set_view('all'); w.set_view('rta'); w.set_view('tf')
         finally:
-            w.close()
+            self.close_window(w)
 
     def test_control_strip(self):
         with patch.object(Window,'refresh'):
@@ -59,12 +63,12 @@ class WindowStabilityTests(unittest.TestCase):
             w.update_meters((-20,-10))
             self.assertEqual(w.rms_value.text(),'-20.0')
         finally:
-            w.close()
+            self.close_window(w)
 
     def test_depth_five_animates_live_fft_and_auxiliary_curves(self):
         from types import SimpleNamespace
         import numpy as np
-        from dsp import Trace
+        from smart_autophase.core.dsp import Trace
         with patch.object(Window,'refresh'):
             w = Window()
         try:
@@ -81,7 +85,7 @@ class WindowStabilityTests(unittest.TestCase):
             ]
             for now, trace in zip((1., 2.), traces):
                 w.live = trace
-                with patch('main.time', SimpleNamespace(monotonic=lambda: now)):
+                with patch('smart_autophase.ui.window.time', SimpleNamespace(monotonic=lambda: now)):
                     w.redraw(live_only=True)
             transition = w.render_transition
             for key in (('live','mag'), ('live','phase'), 'coherence-overlay', 'impulse-preview'):
@@ -95,7 +99,7 @@ class WindowStabilityTests(unittest.TestCase):
                 self.assertTrue(changed.any(), key)
                 np.testing.assert_allclose(mid[changed], (start[changed] + end[changed]) / 2)
         finally:
-            w.close()
+            self.close_window(w)
 
     def test_spectrograph_and_rms_mode(self):
         from unittest.mock import patch
@@ -112,7 +116,7 @@ class WindowStabilityTests(unittest.TestCase):
             w.clear_spectrograph()
             self.assertIsNone(w.spectro_last_slot)
             w.spectro.hide()
-        finally:w.close()
+        finally:self.close_window(w)
 
     def test_coherence_overlay_scale_stays_separate_from_magnitude_zoom(self):
         with patch.object(Window, 'refresh'):
@@ -128,12 +132,12 @@ class WindowStabilityTests(unittest.TestCase):
             w.zoom_db(.8)
             self.assertEqual(view.viewRange()[1], [-100, 100])
         finally:
-            w.close()
+            self.close_window(w)
 
     def test_coherence_overlay_keeps_narrow_dip_and_cursor_reads_drawn_value(self):
         import numpy as np
         from PySide6.QtCore import QPointF
-        from dsp import Trace
+        from smart_autophase.core.dsp import Trace
         with patch.object(Window, 'refresh'):
             w = Window()
         try:
@@ -153,7 +157,7 @@ class WindowStabilityTests(unittest.TestCase):
             w.read_cursor('mag', view.mapViewToScene(QPointF(x, 0)))
             self.assertTrue(w.cursor.text().endswith('55 %'), w.cursor.text())
         finally:
-            w.close()
+            self.close_window(w)
 
     def test_trace_color_persists_and_cursor_guides_follow_selected_measurement(self):
         import numpy as np
@@ -162,9 +166,9 @@ class WindowStabilityTests(unittest.TestCase):
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QColor
         from PySide6.QtWidgets import QColorDialog
-        from dsp import Trace
-        from main import LIVE_TRACE_COLOR
-        import storage
+        from smart_autophase.core.dsp import Trace
+        from smart_autophase.ui.window import LIVE_TRACE_COLOR
+        from smart_autophase.core import storage
         with patch.object(Window, 'refresh'):
             w = Window()
         try:
@@ -203,12 +207,12 @@ class WindowStabilityTests(unittest.TestCase):
             w.hide_plot_cursor()
             self.assertFalse(vx.isVisible() or hy.isVisible())
         finally:
-            w.close()
+            self.close_window(w)
 
 
     def test_clarity_slider(self):
         import numpy as np
-        from dsp import Trace
+        from smart_autophase.core.dsp import Trace
         with patch.object(Window,'refresh'):
             w=Window()
         try:
@@ -227,4 +231,4 @@ class WindowStabilityTests(unittest.TestCase):
                 self.assertTrue(np.isnan(dim[-1]))
             np.testing.assert_array_equal(t.phase,y)
             self.assertEqual(w.plot_coherence.value(),60)
-        finally:w.close()
+        finally:self.close_window(w)

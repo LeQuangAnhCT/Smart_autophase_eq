@@ -1,9 +1,9 @@
 import unittest
 from unittest.mock import patch, MagicMock
 import numpy as np
-from audio import AudioEngine, pink_noise
-from diagnostics import impulse_preview
-from dsp import Trace
+from smart_autophase.audio import AudioEngine, pink_noise
+from smart_autophase.core.diagnostics import impulse_preview
+from smart_autophase.core.dsp import Trace
 
 class StabilityTests(unittest.TestCase):
     def test_single_use_and_idempotent_stop(self):

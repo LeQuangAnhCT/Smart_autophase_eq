@@ -2,8 +2,8 @@ import unittest
 from types import SimpleNamespace
 import numpy as np
 from scipy import signal
-from dsp import Analyzer
-from audio import AudioEngine
+from smart_autophase.core.dsp import Analyzer
+from smart_autophase.audio import AudioEngine
 
 class MeasurementAccuracyTests(unittest.TestCase):
     def run_transfer(self,fs,block_sizes,delay=0,polarity=1):

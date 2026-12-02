@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from display_processing import RMSMeter, DisplayAverage
+from smart_autophase.core.display_processing import RMSMeter, DisplayAverage
 class DisplayTests(unittest.TestCase):
     def test_rms_sine(self):
         fs=48000;t=np.arange(fs)/fs
@@ -21,7 +21,7 @@ class DisplayTests(unittest.TestCase):
 
 
     def test_clarity_only_changes_dim_line(self):
-        from display_processing import split_confidence
+        from smart_autophase.core.display_processing import split_confidence
         y=np.array([1.,2.,3.,4.,np.nan,6.])
         c=np.array([.9,.4,.1,0.,.8,.7])
         a,b=split_confidence(y,c,.6,0)
@@ -33,7 +33,7 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(np.isnan(v[3:5]).all())
         self.assertEqual(y[1],2.)
     def test_phase_wrap(self):
-        from display_processing import break_phase_wrap
+        from smart_autophase.core.display_processing import break_phase_wrap
         y=np.array([170.,-170.,-160.,np.nan,45.])
         z=break_phase_wrap(y)
         self.assertTrue(np.isnan(z[1]))

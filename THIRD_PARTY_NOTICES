@@ -1,0 +1,30 @@
+Smart AutoPhase EQ uses the third-party components listed below.
+Their licenses are separate from the proprietary application license.
+
+Python runtime             PSF License and bundled component licenses
+NumPy                      BSD-3-Clause and bundled component licenses
+SciPy                      BSD-3-Clause and bundled component licenses
+OpenBLAS, BLAS and LAPACK  BSD notices in the NumPy/SciPy wheel license files
+python-sounddevice         MIT
+PortAudio                  Permissive PortAudio license
+Steinberg ASIO SDK         Separate Steinberg terms for ASIO-enabled binaries
+PySide6 and Shiboken6      Qt Community Edition terms by component, or commercial terms
+Qt shared libraries       License varies by module and bundled component
+pyqtgraph                  MIT
+CFFI                       MIT-0 in the evaluated build
+pycparser                  BSD-3-Clause in the evaluated build
+Colorama                   BSD-3-Clause
+packaging                  Apache-2.0 or BSD-2-Clause
+setuptools and vendors     See individual bundled notices
+PyInstaller bootloader    GPL with the PyInstaller distribution exception
+Inno Setup installer      See Inno Setup license and redistribution terms
+Microsoft C/C++ runtime   Microsoft redistributable terms for included runtime DLLs
+
+The binary build records actual installed wheel versions and copies available
+license texts under third-party/. This inventory is a QA starting point.
+Before public distribution, finish the module-by-module Qt and native DLL
+inventory, verified notices, corresponding Qt source and replacement method,
+and review the ASIO-enabled PortAudio build. An installer that opens in Safe
+Audio can still contain an ASIO-enabled binary.
+
+Licensing and release instructions are in docs/release.md.

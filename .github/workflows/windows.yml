@@ -1,13 +1,20 @@
-name: Windows checks and installer
+name: Windows quality and installer QA
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      attach_qa_installer:
+        description: Upload the unsigned installer for an authorized internal review
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 jobs:
-  tests:
+  quality:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,87 +22,49 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - run: python -m pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -v
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m ruff check smart_autophase tests tools main.py audio.py
+      - run: python -m mypy
+      - run: python -m bandit -c pyproject.toml -r smart_autophase tools -q
+      - run: python tests/run_tests.py
+      - run: python -m compileall -q smart_autophase main.py audio.py tests tools
+      - name: Demo smoke from source
         env:
           QT_QPA_PLATFORM: offscreen
-      - run: python -m compileall -q .
-      - run: python -c "from main import Window; from PySide6.QtWidgets import QApplication; app=QApplication([]); w=Window(); w.close()"
-        env:
-          QT_QPA_PLATFORM: offscreen
+        run: python main.py --smoke-test
+
   installer:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: tests
+    needs: quality
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           architecture: x64
-      - run: python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
-      - name: Build standalone application
+      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Prepare Inno Setup
         shell: pwsh
         run: |
-          $pa = python -c "import sounddevice, pathlib; print(pathlib.Path(sounddevice.__file__).parent / '_sounddevice_data')"
-          if (!(Test-Path $pa)) { throw "PortAudio binaries missing: $pa" }
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name SmartAutoPhaseEQ --add-data "drivers.ps1;." --add-data "${pa};_sounddevice_data" main.py
-          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
-      - name: Smoke test frozen app
-        shell: pwsh
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          $p = Start-Process -FilePath ".\dist\SmartAutoPhaseEQ\SmartAutoPhaseEQ.exe" -ArgumentList "--smoke-test" -PassThru
-          if (!$p.WaitForExit(45000)) { $p.Kill(); throw "Frozen app timed out" }
-          if ($p.ExitCode -ne 0) { throw "Frozen app failed: $($p.ExitCode)" }
-      - name: Compile installer
-        shell: pwsh
-        run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path $iscc)) {
+          $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe')
+          )
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              !($candidates | Where-Object { Test-Path -LiteralPath $_ })) {
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
           }
-          & $iscc installer\setup.iss
-          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
-      - name: Smoke test installation and uninstall
-        shell: pwsh
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          $setup = (Resolve-Path installer-output\SmartAutoPhaseEQ-0.7.5-x64-Setup.exe).Path
-          $dir = Join-Path $env:RUNNER_TEMP 'SmartEQSmoke'
-          $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"')) -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Setup failed: $($p.ExitCode)" }
-          $p = Start-Process -FilePath (Join-Path $dir 'SmartAutoPhaseEQ.exe') -ArgumentList '--smoke-test' -PassThru
-          if (!$p.WaitForExit(45000)) { $p.Kill(); throw "Installed app timed out" }
-          if ($p.ExitCode -ne 0) { throw "Installed app failed: $($p.ExitCode)" }
-          $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
-      - name: Generate SHA256 checksum
+      - name: Build and smoke the frozen candidate
+        run: python tools/build_windows.py --output-dir installer-output/qa
+      - name: Install, run Demo and uninstall
         shell: pwsh
         run: |
-          $f = Get-Item installer-output\SmartAutoPhaseEQ-0.7.5-x64-Setup.exe
-          "$( (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($f.Name)" | Set-Content -Encoding ascii "$($f.FullName).sha256"
+          $manifest = Get-Content installer-output/qa/qa-release.json -Raw | ConvertFrom-Json
+          .\tools\smoke_installer.ps1 -Installer (Join-Path installer-output/qa $manifest.file)
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.attach_qa_installer
         with:
-          name: SmartAutoPhaseEQ-Windows-x64-Setup
-          path: installer-output/*
+          name: SmartAutoPhaseEQ-unsigned-QA
+          path: installer-output/qa/*
           if-no-files-found: error
-      - name: Publish versioned preview release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "v0.7.5-$($env:GITHUB_SHA.Substring(0,7))"
-          $files = @(Get-ChildItem installer-output -File | ForEach-Object FullName)
-          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @files --clobber --repo $env:GITHUB_REPOSITORY
-          } else {
-            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Smart AutoPhase EQ 0.7.5 (Windows x64)" --notes "Windows 10/11 x64 installer. Unsigned preview; includes Python runtime. Demo-mode install/uninstall checks, not validated on physical ASIO devices." --prerelease
-          }
-          if ($LASTEXITCODE -ne 0) { throw "Release upload failed" }

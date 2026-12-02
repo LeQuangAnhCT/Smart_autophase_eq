@@ -1,0 +1,87 @@
+Stage 1 - characterization baseline for Smart AutoPhase EQ v0.7.5
+Source baseline: 89f9e79. Production source and existing tests are unchanged.
+All additions use unittest and existing requirements; no new dependency.
+
+Run on Windows / Python 3.12, from the repository root:
+  .venv\Scripts\python.exe tests\run_tests.py
+  .venv\Scripts\python.exe tests\run_tests.py -p test_dsp_contract.py
+  .venv\Scripts\python.exe tests\run_tests.py -p test_synth_golden.py
+
+The runner sets offscreen Qt and Safe Audio before imports; it forbids real
+audio streams, network requests and driver subprocesses. Tests mock these
+external boundaries. Qt-slot and Python-thread exceptions make the run fail.
+New UI tests use in-memory preferences, so toggling language does not write
+the user's QSettings. Existing unittest discovery remains supported.
+
+Files and scope:
+  test_dsp_contract.py: transfer, signed compensation, reset/clear, clone,
+    quiet inputs, delay failures, integer/fractional input characterization,
+    independent PEQ center/one-pole response, coherence vs SNR/averaging.
+  test_spectrum_contract.py: known multitone energy, Nyquist, octave modes,
+    invalid grids, missing bands and log-frequency history.
+  test_storage_contract.py: Unicode/BOM, old/new versions, corrupt/missing
+    data, array/row/size limits, object-pickle rejection, atomic-save failure.
+  test_synth_golden.py: all 13 SYNTH cases, complete Advisor reports in two
+    environments, Auto Cross crossover/EQ outputs, raw curve checkpoints,
+    exact NPZ roundtrips, and a mutation check on the snapshot comparator.
+  test_audio_faults.py: removed device/no-input watchdog, unsupported/mismatched
+    rates, input gaps/recovery, output underrun/priming, callback failure,
+    simulated slow callback, ten fresh-engine open/close cycles.
+  test_i18n_contract.py: nonempty en/vi entries, reverse translation, duplicate
+    keys, frozen missing-literal inventory and language-toggle invariants.
+  test_ui_workflow.py + ui_test_support.py: tabs/views/dialog cancellation,
+    held Capture, ASIO per-session consent using driver mocks, saved Auto Cross,
+    Qt exception-hook self-test, Demo Run -> Find -> Capture -> EQ -> Save/Open.
+
+Numeric contracts:
+  - Gain and closed-form one-pole transfer: maximum error < 0.1 dB over the
+    specified tested passbands at 44.1/48/96 kHz. One-pole phase < 0.25 degrees;
+    compensated scalar gain/polarity phase < 0.01 degrees.
+  - Integer delay is exact for +/-137 samples at 0/10/20/30 dB SNR and
+    44.1/48/96 kHz with the fixed seeded test signals.
+  - Fractional truth -127.2/127.2/127.7 samples currently returns an integer
+    with <= 0.5 sample error in noiseless band-limited tests. This does not meet
+    the future < 0.05 sample goal; introduce that contract with stage 3.
+  - Coherence population target: SNR/(1+SNR), MIC = REF + independent noise.
+    At depths 4/8/32 and SNR 0/10/20/30 dB, current mean bias is bounded by
+    [-0.02, 0.15), [-0.02, 0.09), [-0.02, 0.04), respectively. These are
+    characterization limits, not claims of unbiased estimates or N_eff.
+  - Spectrum multitone energy error < 0.1 dB across rates and octave modes.
+  - Golden raw checkpoints have 1e-7 absolute tolerance. Rounded optimizer
+    frequency/gain/Q tolerances are 0.2 Hz / 0.03 dB / 0.03; crossover score
+    0.11 and pair scores 0.002. Metadata, structure, status and polarity are exact.
+
+Golden files are frozen, never written by ordinary test execution.
+Explicit regeneration (ONLY after reviewing an intentional behavior change):
+  .venv\Scripts\python.exe tests\test_synth_golden.py --write-golden
+  .venv\Scripts\python.exe tests\test_i18n_contract.py --write-missing-baseline
+Review the complete JSON diff before accepting new fixtures. The SYNTH golden
+master records current behavior; it is not an independent acoustic reference.
+It samples raw curves at 14 fixed bins and snapshots complete reports; it does
+not snapshot every raw FFT bin. NPZ roundtrips compare all bins exactly.
+
+Known limitations deliberately exposed, not fixed or approved here:
+  - NPZ currently accepts fs=0, excessive delay and coherence > 1.
+  - CSV cannot retain role/SYNTH provenance. Current parser labels it real.
+  - Unusual sample rates are delegated to the driver instead of validated.
+  - Two English keys map to "Dữ liệu đo"; reverse translation picks Session Data.
+  - The static i18n inventory has 24 main.py and 27 cross_wizard.py missing
+    literals. Some are technical labels; the inventory is not a full product
+    translation audit. Dynamic strings, loop-created labels, dialogs and AI
+    prose need the stage-2 centralized message-key design.
+Replace these characterization assertions with desired-behavior regressions
+when fixing the corresponding issue. Do not blindly bless changed baselines.
+
+Release gate status:
+The baseline-test gate can be green without production changes. Complete UI
+translation coverage and future fractional-delay accuracy remain unmet product
+requirements; green characterization tests do not waive them.
+Local Windows tests do not establish GitHub Actions matrix compatibility,
+all dependency versions in requirements.txt, real ASIO/WASAPI stability,
+physical calibration, FPS, real-time deadlines or REW/Smaart equivalence.
+
+Suggested small commits (no commits were created automatically):
+  1. test: characterize DSP and spectrum accuracy contracts
+  2. test: freeze SYNTH reports and characterize session IO
+  3. test: cover audio faults and protect offscreen UI workflows
+  4. test: inventory bilingual coverage and add safe unittest runner

@@ -1,0 +1,90 @@
+Stage 2 - notifications, error handling and input/state boundaries
+
+Changes:
+  notifications.py: immutable notifications, INFO/WARNING/ERROR/CRITICAL,
+    bounded history, Qt queued delivery, redacted logging and exception hooks.
+  errors.py: AppError carrying a stable code without importing Qt into DSP.
+  language_ui.py: 41 bilingual message/action pairs, translation collision fix,
+    and translations for the 51 missing literals inventoried in stage 1.
+  measurement_state.py: explicit idle/starting/running/hold/capturing/stopping/
+    fault transitions, including capture of a frozen trace after Stop.
+  validation.py: bounded sample rate/FFT, frequency/target, buffer and trace data.
+  main.py: nonmodal health notices, confirmation before audible noise and ASIO,
+    explicit OpenAI disclosure/consent, dirty trace-session exit/replace guards,
+    state-based controls, and redacted API/background errors.
+  audio.py: actual stream-rate verification and a worker guard that mutes and
+    sets the stop event before forwarding unexpected errors to the thread hook.
+  storage.py: NPZ header inspection before array allocation, 50 MiB compressed /
+    256 MiB expanded / 200 trace / 100000 sample limits, metadata validation,
+    and validation of the generated archive before atomic replacement.
+  cross_import.py: CSV source metadata support and unknown legacy provenance.
+  dsp.py/advisor.py/auto_cross.py/spectrum_processing.py: input validation and
+    refusal to advise from unknown-source traces. Valid-path math is unchanged.
+  ai.py: stable network/HTTP/response codes and requested response language.
+  cross_wizard.py: routed errors and transport enablement; queue.Full is handled
+    explicitly instead of classifying every exception as a busy queue.
+
+Safety retained:
+  Safe Audio flag behavior, per-session ASIO consent, muted generator startup,
+  -10 dBFS peak ceiling, cooldown, single-use engine, and the shutdown-fault
+  restart interlock. Critical runtime notices mute/stop audio before the dialog.
+  No Qt notifications or logging were added to the PortAudio callback.
+  No API key persistence, new dependencies, driver installation or network
+  request without consent was introduced.
+
+Data compatibility:
+  NPZ version remains 1 and gains optional source_known metadata. Older files
+  lacking the SYNTH field are treated as unknown-source. Valid existing v1 files
+  containing SYNTH metadata continue to load.
+  CSV gains synthetic/source_known/role columns. Legacy numeric CSV is viewable,
+  but unknown-source data cannot be used for EQ/pair/crossover advice. Exporting
+  and reopening unknown data preserves the unknown flag. Do not manually edit
+  provenance to bypass this guard; export again from the original measurement.
+  Dirty tracking concerns trace capture/rename/color/role/delete. Session Save
+  still stores traces, not UI settings, PEQ filters or reports.
+
+Tests:
+  138 tests pass with the safe runner and with the existing unittest discovery
+  command on local Windows / Python 3.12.10. The final runs took 14.651 s and
+  14.616 s respectively. No golden numeric fixture was regenerated.
+  Test additions cover all declared code/level/language/action entries, code
+  references in source, redaction of args/tracebacks, Python and thread hooks,
+  queued delivery to the GUI thread, transport transitions, actual-rate mismatch,
+  safe worker failure, consent refusal, unsaved-session guards, capture states,
+  negative delay, health notice throttling, CSV provenance, and hostile NPY headers.
+  Existing UI cleanup now explicitly accepts the new exit confirmation; existing
+  stream mocks report their sample rate for the new validation.
+  The main.py --smoke-test entrypoint passed in offscreen mode with real audio
+  stream constructors and enumeration mocked. fault.log remained empty.
+  git diff --check and AST parsing of all 43 source/test Python modules passed.
+
+Run:
+  .venv\Scripts\python.exe tests\run_tests.py
+  .venv\Scripts\python.exe tests\run_tests.py -p test_notifications.py
+  .venv\Scripts\python.exe tests\run_tests.py -p test_error_workflows.py
+
+Suggested separate commits, each including its associated tests:
+  1. feat: add bilingual notifications and redacted exception handling
+     errors.py, notifications.py, measurement_state.py, validation.py,
+     language_ui.py, notification/i18n tests
+  2. fix: validate measurement inputs and preserve capture provenance
+     DSP/spectrum/advisor/auto_cross, storage/import, audio/AI,
+     validation/storage/audio/AI tests and updated stream mocks
+  3. feat: guard measurement states and confirm sensitive UI actions
+     main.py, cross_wizard.py, UI fixtures/workflows and error-workflow tests
+  4. docs: record stage 2 verification and remaining release risks
+     this file
+No commits, pushes, deployments or dependency changes were made automatically.
+
+Limits:
+  Hardware ASIO/WASAPI, kernel/driver faults, actual callback deadlines/FPS,
+  live OpenAI behavior and hosted CI were not exercised. New validation overhead
+  has not been benchmarked. Native stream open/close still executes on the GUI
+  thread; stage 4 must measure and address responsiveness.
+  Health thresholds and low-coherence masking remain the existing heuristics.
+  Diagnostic exception detail stays in redacted logs; user notifications are
+  localized. Technical JSON reports retain their existing machine identifiers.
+  The static i18n scan covers literal widget/error text, not every dynamically
+  composed legacy report, model/role identifier or third-party/native dialog.
+  API and Driver Manager jobs still use daemon threads; late results are ignored
+  after closing. This is not a general cancellation/termination framework.

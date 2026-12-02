@@ -1,0 +1,96 @@
+STAGE 4 - Performance (2026-12-02)
+
+Measure and check budgets
+  .venv\Scripts\python.exe tests\bench_performance.py --check --output artifacts\stage4-current.json
+  .venv\Scripts\python.exe tests\run_tests.py
+  $env:QT_QPA_PLATFORM='offscreen'
+  .venv\Scripts\python.exe -m unittest discover -s tests -v
+
+The benchmark runs on Windows 11 and Python 3.12.10 on a Ryzen 7 6800H.
+The report records package versions and each trial. Three pairs ran in alternation
+in fresh processes. For the baseline, extract artifacts/stage4-baseline.zip into
+an empty directory, copy tests/bench_performance.py to its tests folder, and run
+it from that directory with the same Python executable. See artifacts/stage4-before.json
+and artifacts/stage4-after.json for the measured distributions.
+
+The input-only and duplex callbacks receive 128 and 1,024 frames at 48 kHz.
+Duplex alternates the target gain on every call. The benchmark drains each block
+outside the timed region and measures callback execution independently of the worker.
+Analyzer timings cover a full hop with a warmed average, and FFT timings cover
+both channels. Qt draws a 1,280 by 800 window with four saved traces and a changing
+live trace, a 65,536 point FFT and 1/12 octave magnitude and phase smoothing.
+FPS is the reciprocal of median redraw and raster paint time. Windows peak
+working set includes imports and the entire run.
+
+Budgets are callback p99 below 25% of the buffer period with zero dropped blocks,
+analyzer p95 below 25% of the hop period, at least 30 offscreen FPS at the median,
+and peak working set at most 512 MiB. The explicit --check run exits nonzero
+on a budget failure. Timing checks are separate from the functional suite so a
+shared CI machine can run correctness tests without a hardware speed assumption.
+
+Observed medians across three trials per version
+  Workload                                     Before    After
+  input callback 128, p99 (us)                    2.4      3.6
+  input callback 1024, p99 (us)                   2.6      4.1
+  duplex callback 128, p99 (us)                  14.0     16.6
+  duplex callback 1024, p99 (us)                 21.5     20.0
+  FFT pair, 8192, p50 (ms)                      0.092    0.045
+  Full analyzer hop, 8192, p50 (ms)             0.438    0.391
+  Full analyzer hop, 8192, p95 (ms)             0.470    0.419
+  FFT pair, 32768, p50 (ms)                     0.356    0.516
+  Full analyzer hop, 32768, p50 (ms)            1.449    1.627
+  Full analyzer hop, 32768, p95 (ms)            1.732    1.891
+  FFT pair, 65536, p50 (ms)                     0.939    1.178
+  Full analyzer hop, 65536, p50 (ms)            4.219    3.564
+  Full analyzer hop, 65536, p95 (ms)            4.791    4.024
+  Plot redraw and paint, p95 (ms)               31.70    30.81
+  Offscreen throughput (FPS)                    34.05    35.10
+  Peak working set (MiB)                        231.0    232.9
+  All three after trials passed the budget checks.
+
+Changes
+  Audio: one producer and one worker share a bounded preallocated sample ring
+  and 128 block descriptors. The sample capacity is max(131072, 2 * sample_rate).
+  The callback copies from PortAudio directly into the ring, with channel routing
+  and wrap handled in place. The worker copies out before publishing its read
+  position. Overruns invalidate the capture epoch. The worker waits up to a
+  requested 2 ms when idle, subject to OS scheduling. Pink noise reuses the
+  periodic waveform and ramp scratch buffers. The fault path still mutes and
+  requests stop. ASIO session consent, Safe Audio and restart cooldown retain
+  their existing behavior.
+
+  DSP: scipy.fft.rfft transforms the two windowed channels together with one
+  worker. Windowed input, power and cross-spectrum scratch arrays are reused.
+  Averaging and coherence statistics reuse their working arrays. Published Trace
+  arrays retain ownership across later FFTs, tested against another frame.
+
+  Display: each plot caches a sparse two-weight interpolation matrix for its
+  current frequency axis and smoothing bandwidth. Masked interpolation, window
+  normalization and the fixed 3,072-point log grid remain in display processing.
+  Frequency curves clip to the viewport, use peak downsampling only on finite
+  regular grids that permit it, and skip the renderer's finite check only after
+  validating the frame. Masked gaps and phase breaks remain visible. The poll
+  still submits live targets on new data and draws intermediate animation only
+  while a transition is active.
+
+Limits
+  Ring ownership assumes one producer, one consumer and stock CPython 3.12
+  with the GIL. The normal callback path avoids the locking queue and new audio
+  payload buffers in app code. Python objects, NumPy views, the sounddevice
+  wrapper and native library internals can still allocate. This code provides
+  no hard real-time deadline guarantee. FFT also still allocates its result.
+  PortAudio guidance: https://portaudio.com/docs/v19-doxydocs/writing_a_callback.html
+  FFT interface: https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.rfft.html
+
+  The offscreen FPS does not measure monitor cadence or backpressure from a
+  native audio driver. WASAPI/ASIO devices, hardware soak, native stream open
+  and close latency, driver scheduler behavior and REW/Smaart comparison still
+  require physical verification. Dependencies, data formats and saved fixtures
+  retain their existing versions.
+
+Suggested commits with associated tests
+  test: add hardware-free audio and Qt performance budgets
+  perf: copy callback audio into a bounded single-producer ring
+  perf: batch measurement FFTs and reuse spectral scratch buffers
+  perf: cache octave interpolation and clip plots to the visible range
+  docs: record stage 4 measurements and limits

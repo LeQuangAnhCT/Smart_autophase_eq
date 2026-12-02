@@ -1,5 +1,5 @@
 import unittest
-from device_detection import best_input, output_candidates, vendor
+from smart_autophase.windows.device_detection import best_input, output_candidates, vendor
 
 W='Windows WASAPI'
 class DeviceDetectionTests(unittest.TestCase):

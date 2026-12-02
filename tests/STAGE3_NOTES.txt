@@ -1,0 +1,88 @@
+STAGE 3 - Measurement accuracy (2026-12-02)
+Scope: mandatory stage 3 items only. MTW requires separate user consent and is not implemented.
+
+Changes and evidence
+1. Fractional delay: local windowed-sinc correlation interpolation plus parabolic refinement;
+   integer ring alignment and fractional frequency-domain phase ramp. Float sample delay
+   survives UI, clone, NPZ and CSV. Existing direct-arrival selection is preserved.
+   test_fractional_delay.py covers 45 rate/delay/SNR/polarity combinations and compensation.
+2. Spectral statistics: float64 auto spectra, complex128 cross spectra; actual exponential
+   weight sums and Hann adjacent-overlap correlation estimate N_eff. Raw MSC is retained.
+   Corrected coherence inverts the approximate finite-average relation
+   raw ~= c + (1-c)^2/N_eff. For N_eff <= 2 raw coherence is retained.
+   This is an asymptotic correction, not an exactly unbiased estimator or confidence interval.
+   Overlap approximation assumes locally white stationary Gaussian data and <=50% overlap.
+   Bin SNR is c/(1-c), threshold 2 (~3.01 dB), plus relative excitation masks.
+   It estimates coherent/incoherent output power, not absolute microphone/ADC noise;
+   correlated interference may appear coherent. Actual silence resets validity; coherent
+   low-level signals are no longer rejected by the fixed -75 dBFS threshold.
+3. Display: magnitude/RTA average in linear power, phase circularly in complex form;
+   masked octave supports are normalized at edges, missing areas remain missing.
+   Raw measurement arrays are unchanged by display processing.
+4. EQ: coherence-squared weights and narrow interference-dip exclusion. Two to eight
+   compatible captures can be explicitly averaged in power, requiring valid bins at every
+   position. Aggregate traces have no usable phase, impulse, RTA or delay; alignment and
+   crossover reject them. API sends null phase. Independent RBJ/impulse tests verify PEQ phase.
+5. Optional mic TF calibration: measured response (subtract) or correction gain (add),
+   log-frequency interpolation inside coverage only. Optional phase column is continuous,
+   unwrapped degrees exactly as supplied, not inferred from wrapped values. No SPL calibration.
+   Originals stay unchanged; calibration identifier is persisted and compatibility checked.
+   Electrical loopback diagnostics run on captured raw inputs in the worker after explicit
+   wiring consent, with no automatic playback or compensation changes. They report relative
+   input-channel delay/gain and separate driver-reported latency metadata. Two input channels
+   cannot establish absolute DAC-to-ADC roundtrip; absolute_roundtrip_measured is always false.
+
+Synthetic before/after (end-stage-2 snapshot versus current code)
+  Fractional delay maximum error: 0.370000 -> 0.001794 samples (45 cases).
+  Sample rates 44100/48000/96000; delays -600.37,-0.23,0.23,600.37,600.72;
+  SNR 10/20/30 dB, seed 73, 2 seconds, band-limited to 0.4 cycles/sample.
+  Negative cases also invert polarity. Target <0.05 samples passes for these cases.
+  Residual phase maximum 100..16000 Hz at 48000 Hz / FFT8192 / delay600.37 /
+  SNR100 dB: 44.388436 -> 0.008503 degrees. Magnitude error ~0.001241 dB.
+  Maximum absolute mean coherence bias over 12 depth/SNR cases:
+  0.040889 -> 0.002258. Depths4/8/32, SNR0/10/20/30, seed2026,
+  FFT1024/hop512, 384 blocks, mean frames192..383 and bins1k..18k Hz.
+  Full numeric observations and baseline SHA256: artifacts/stage3-accuracy.json.
+  These are software experiments, not hardware accuracy guarantees.
+
+Regression and format compatibility
+  Original tests/fixtures/synth_v075.json is preserved byte-for-byte.
+  synth_stage3.json is an explicitly versioned EQ regression fixture. New regression checks
+  preserve all original raw captures, pair advice and crossover results across 13 cases;
+  weighted EQ proposals intentionally change. No silent regeneration of historical truth.
+  NPZ v1 remains readable. NPZ v2 stores fractional delay/statistics/calibration/positions;
+  old readers reject v2 rather than silently truncate it. CSV carries the same metadata.
+  No new dependencies, package moves, release version changes or automatic git commits.
+  Safe Audio, ASIO session consent, muted generator startup and cooldown remain active.
+
+Verification commands (Python 3.12, Windows, Qt offscreen)
+  .venv\Scripts\python.exe tests\run_tests.py
+  .venv\Scripts\python.exe -m unittest discover -s tests -v
+  Safe runner blocks real audio streams, network and driver subprocesses.
+  Final logs: artifacts/safe-runner-stage3.txt and artifacts/ci-discovery-stage3.txt.
+  Entrypoint offscreen smoke with mocked hardware exited 0; fault.log is empty.
+  AST parsing and git diff --check pass. Complete stage-only patch is independently applied
+  against stage3-baseline.zip and compared with current files after CRLF normalization.
+
+Suggested separate commits, each with its tests
+  feat: estimate and preserve fractional measurement delay
+  feat: track effective spectral averages and correct coherence bias
+  fix: smooth magnitude power and normalize masked display edges
+  feat: weight cut-only EQ and average microphone positions
+  feat: add optional mic response calibration and loopback diagnostics
+  docs: record stage 3 accuracy verification and limits
+  Interfaces overlap between these steps; stage patch is the complete reviewable result.
+
+Remaining limits
+  No physical interface, ASIO/WASAPI soak, absolute roundtrip, live API, hosted CI,
+  callback/FPS/memory profiling or REW/Smaart reference comparison was performed.
+  Reflections, narrowband ambiguity and nonstationary signals may defeat delay estimation.
+  N_eff and coherence corrections are approximations, not metrological certification.
+  Native stream open/close responsiveness and callback optimization belong to stage 4,
+  which must begin with profiling before optimization. MTW is deliberately deferred.
+
+Primary statistical background (not validation of this implementation):
+  NASA/TM-2006-214112, section VI, finite-average coherence bias and assumptions:
+  https://ntrs.nasa.gov/api/citations/20060011034/downloads/20060011034.pdf
+  Correlation sign convention:
+  https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.correlate.html

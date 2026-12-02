@@ -1,0 +1,46 @@
+STAGE 5 - Package migration (2026-12-02)
+
+The root main.py launches the same Qt window and retains its Window import.
+The batch files and PyInstaller entrypoint keep using this path. The package
+also runs with python -m smart_autophase. The root audio.py re-exports the
+package facade for AudioEngine, pink_noise and sd.
+
+Migration checkpoints and suggested commits
+  1. refactor: move measurement, storage and display processing into core
+     Safe runner passed 175 tests including the Driver Manager characterization.
+  2. refactor: move System Advisor, Auto Cross analysis and AI into advisor
+     Safe runner passed 175 tests.
+  3. refactor: move Qt and Windows integration behind the source launcher
+     Safe runner passed 175 tests with the relocated resource and i18n scans.
+  4. refactor: move audio acquisition behind the audio package facade
+     Safe runner passed 177 tests after the move. The final facade initializes
+     the backend on access so PyInstaller discovery can import the package
+     before the application selects Safe Audio.
+  5. docs: separate the README, user guides and changelog
+
+The combined patch starts at the end of Stage 4. Application logic in the
+23 moved Python modules was compared structurally, excluding imports and the
+launcher wrapper. Driver script and test fixtures match the baseline bytes.
+The package is run from its source checkout. No distribution metadata, new
+dependency, application version change or repository commit is needed for
+this migration. Internal flat imports move to smart_autophase paths.
+
+Verification commands
+  .venv\Scripts\python.exe tests\run_tests.py
+  $env:QT_QPA_PLATFORM='offscreen'
+  .venv\Scripts\python.exe -m unittest discover -s tests -v
+
+Both launchers passed Demo smoke with native audio calls mocked, Safe Audio
+selected before backend import and isolated log paths. Final Safe Audio and
+CI-style discovery each passed 177 tests. Driver Manager tests
+verify the resolved script and PowerShell arguments without running WUA.
+The PyInstaller 6.22.3 onedir build passed a Demo smoke test with a local
+runtime hook to isolate logs and forbid hardware streams. The packaged
+drivers.ps1 matched the source bytes. The workflow uses the same resource
+layout without the local hook. Release and installer configuration otherwise
+retain their current behavior.
+
+Physical interfaces, ASIO/WASAPI soak, parity with REW/Smaart and on-device
+performance still require hardware validation. Inno Setup was unavailable
+in the local environment, so installation/uninstallation and hosted CI
+remain unverified here.

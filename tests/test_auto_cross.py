@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
-from dsp import Trace
-from auto_cross import crossover, analyze
+from smart_autophase.core.dsp import Trace
+from smart_autophase.advisor.auto_cross import crossover, analyze
 
 def trace(role,phase=0,coh=.98,level=0,delay=0):
     fs=48000; f=np.fft.rfftfreq(32768,1/fs)

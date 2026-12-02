@@ -1,14 +1,14 @@
 import unittest
 from unittest.mock import patch, MagicMock
 import numpy as np
-from audio import AudioEngine
-from dsp import Analyzer
+from smart_autophase.audio import AudioEngine
+from smart_autophase.core.dsp import Analyzer
 
 class GeneratorTests(unittest.TestCase):
     def test_wasapi_distinct_endpoints_and_muted_start(self):
-        e=AudioEngine(48000,4096); stream=MagicMock()
+        e=AudioEngine(48000,4096); stream=MagicMock(samplerate=48000)
         devices={2:dict(hostapi=0,max_input_channels=4,max_output_channels=0),5:dict(hostapi=0,max_input_channels=0,max_output_channels=2)}
-        with patch('audio.sd.query_devices',side_effect=lambda i:devices[i]),patch('audio.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('audio.sd.check_input_settings'),patch('audio.sd.check_output_settings'),patch('audio.sd.WasapiSettings',create=True),patch('audio.sd.Stream',return_value=stream) as opened:
+        with patch('smart_autophase.audio.engine.sd.query_devices',side_effect=lambda i:devices[i]),patch('smart_autophase.audio.engine.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('smart_autophase.audio.engine.sd.check_input_settings'),patch('smart_autophase.audio.engine.sd.check_output_settings'),patch('smart_autophase.audio.engine.sd.WasapiSettings',create=True),patch('smart_autophase.audio.engine.sd.Stream',return_value=stream) as opened:
             e.start(2,2,3,noise_output=1,noise_pair=True,output_device=5)
             try:
                 args=opened.call_args.kwargs
@@ -24,10 +24,10 @@ class GeneratorTests(unittest.TestCase):
             finally: e.stop()
     def test_continuous_generator_variable_blocks_wrap_and_pair(self):
         fs=48000
-        e=AudioEngine(fs,4096); stream=MagicMock()
+        e=AudioEngine(fs,4096); stream=MagicMock(samplerate=48000)
         devices={2:dict(hostapi=0,max_input_channels=2,max_output_channels=0),5:dict(hostapi=0,max_input_channels=0,max_output_channels=2)}
         wave=np.random.default_rng(11).uniform(-1,1,fs*8).astype(np.float32)
-        with patch('audio.pink_noise',return_value=wave),patch('audio.sd.query_devices',side_effect=lambda i:devices[i]),patch('audio.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('audio.sd.check_input_settings'),patch('audio.sd.check_output_settings'),patch('audio.sd.WasapiSettings',create=True),patch('audio.sd.Stream',return_value=stream) as opened,patch.object(e,'_put'):
+        with patch('smart_autophase.audio.engine.pink_noise',return_value=wave),patch('smart_autophase.audio.engine.sd.query_devices',side_effect=lambda i:devices[i]),patch('smart_autophase.audio.engine.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('smart_autophase.audio.engine.sd.check_input_settings'),patch('smart_autophase.audio.engine.sd.check_output_settings'),patch('smart_autophase.audio.engine.sd.WasapiSettings',create=True),patch('smart_autophase.audio.engine.sd.Stream',return_value=stream) as opened,patch.object(e,'_put'):
             e.start(2,0,1,noise_output=1,noise_pair=True,output_device=5)
             try:
                 cb=opened.call_args.kwargs['callback']
@@ -50,12 +50,12 @@ class GeneratorTests(unittest.TestCase):
     def test_reject_mixed_host(self):
         e=AudioEngine(48000,4096)
         devices={2:dict(hostapi=0,max_input_channels=2,max_output_channels=0),5:dict(hostapi=1,max_output_channels=2)}
-        with patch('audio.sd.query_devices',side_effect=lambda i:devices[i]),patch('audio.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('audio.sd.check_input_settings'),patch('audio.sd.Stream') as opened:
+        with patch('smart_autophase.audio.engine.sd.query_devices',side_effect=lambda i:devices[i]),patch('smart_autophase.audio.engine.sd.query_hostapis',return_value={'name':'Windows WASAPI'}),patch('smart_autophase.audio.engine.sd.check_input_settings'),patch('smart_autophase.audio.engine.sd.Stream') as opened:
             with self.assertRaises(ValueError): e.start(2,0,1,noise_output=0,output_device=5)
             opened.assert_not_called()
-    def test_no_phase_on_quiet_inputs(self):
+    def test_low_level_coherent_input_is_not_masked_by_absolute_level(self):
         a=Analyzer(48000,4096); x=np.random.default_rng(3).normal(0,1e-5,4096)
         for _ in range(8): t=a.push(np.column_stack((x,x)))
-        self.assertTrue(np.all(t.coh==0))
-        self.assertTrue(np.isnan(t.phase).all())
-        self.assertTrue(np.isnan(t.mag).all())
+        self.assertGreater(np.median(t.coh),.999)
+        self.assertGreater(np.mean(np.isfinite(t.phase)),.99)
+        self.assertGreater(np.mean(np.isfinite(t.mag)),.99)
