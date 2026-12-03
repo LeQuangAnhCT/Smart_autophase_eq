@@ -36,6 +36,7 @@ class UIWorkflowTests(OffscreenCase):
                 self.assertIsNotNone(self.w.engine)
                 self.assertEqual(self.w.engine.noise_gain, 0)
                 self.w.stop()
+                self.wait_for(lambda: self.w.audio_state=='idle')
                 clock.now += 4  # Advance test clock past the actual 3 s cooldown.
         self.assertEqual(self.question.call_count, 1)
         self.assertTrue(self.w.asio_confirmed)

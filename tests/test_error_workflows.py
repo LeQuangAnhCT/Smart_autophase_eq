@@ -202,6 +202,7 @@ class ErrorWorkflowTests(OffscreenCase):
             self.w.noise_play.click()
             self.assertEqual(self.w.engine.noise_gain,0)
             self.w.stop()
+            self.wait_for(lambda: self.w.audio_state=='idle')
         self.assertEqual(self.codes().count('NOISE_CONFIRM'),2)
 
     def test_eq_preview_disclaimer_and_untrusted_data(self):

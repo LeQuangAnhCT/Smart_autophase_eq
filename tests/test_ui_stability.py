@@ -167,7 +167,7 @@ class WindowStabilityTests(unittest.TestCase):
         finally:
             self.close_window(w)
 
-    def test_generator_animates_at_old_cadence_with_underrun_backoff(self):
+    def test_generator_keeps_render_cadence_during_underrun(self):
         from types import SimpleNamespace
         with patch.object(Window, 'refresh'):
             w = Window()
@@ -182,7 +182,7 @@ class WindowStabilityTests(unittest.TestCase):
                     with patch('smart_autophase.ui.window.time', SimpleNamespace(monotonic=lambda: now)):
                         w.render_live_frame()
                     intervals.append(w.render_timer.interval())
-                self.assertEqual(intervals, [16, 34, 34, 16])
+                self.assertEqual(intervals, [16, 16, 16, 16])
         finally:
             w.audio_state = 'stopping'
             w.audio_state = 'idle'

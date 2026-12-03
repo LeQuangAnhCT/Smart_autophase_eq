@@ -19,3 +19,7 @@ Nếu Windows từng tự restart khi Run/Stop, dùng Demo hoặc Safe Audio tro
 Inventory đọc thông tin PnP, phiên bản/chữ ký driver và registry ASIO 64-bit. Scan dùng Windows Update Agent để lọc các bản cập nhật driver lớp MEDIA cho thiết bị đang kết nối. Download chỉ đưa gói vào cache WUA nếu điều khoản đã được chấp nhận. Cài đặt qua Windows Update hoặc dùng bộ cài ký số của hãng đúng model nếu driver ASIO không có trên WUA.
 
 Chạy tác vụ driver khi đã dừng phép đo. Nếu policy của máy chặn tác vụ, dùng Windows Update hoặc Device Manager. Log xoay vòng `audio.log` và `fault.log` nằm dưới thư mục dữ liệu cục bộ của ứng dụng.
+
+## Cadence hiển thị và Stop không chặn giao diện
+
+Render timer giữ 16 ms (mục tiêu khoảng 60 FPS) kể cả khi phát hiện underrun; bộ đếm lỗi vẫn được báo. Pink Noise không còn kích hoạt giảm điểm cố định; smoothing vẫn là tùy chọn hiển thị. FFT mặc định vẫn overlap 50%. Stop phần cứng chờ trên worker, không chặn vòng lặp Qt. Run và thao tác driver bị khóa cho tới khi shutdown hoàn tất và hết cooldown; nếu lệnh native treo, không mở stream khác. Chưa cách ly PortAudio sang process riêng; lỗi driver kernel vẫn có thể khiến Windows restart. Không tự phát noise khi kết nối lại.

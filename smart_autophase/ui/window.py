@@ -16,7 +16,7 @@ from smart_autophase.advisor import ai
 from smart_autophase.advisor import analysis as advisor
 from smart_autophase.windows import device_detection
 from smart_autophase.core.diagnostics import impulse_preview
-from smart_autophase.core.display_processing import DisplayAverage, split_confidence, break_phase_wrap, RenderTransition, LogDisplayGrid, OctaveGrid, octave_smooth
+from smart_autophase.core.display_processing import DisplayAverage, split_confidence, break_phase_wrap, RenderTransition, OctaveGrid, octave_smooth
 from smart_autophase.core.spectrum_processing import spectrum_values, spectrum_history_row
 from smart_autophase.ui.ui_theme import style_plot, STYLE as MODERN_STYLE
 from smart_autophase.ui.language_ui import LanguageUI, message_text
@@ -33,8 +33,6 @@ COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 LIVE_TRACE_COLOR = '#64e45e'
 SHUTDOWN_ERROR_LIMIT = 3
 LIVE_RENDER_INTERVAL_MS = 16
-UNDERRUN_RENDER_INTERVAL_MS = 34
-GENERATOR_PLOT_POINTS = 1600
 FREQUENCY_VIEW = (float(np.log10(20)), float(np.log10(20000)))
 TF_PLOTS = ('phase', 'mag', 'coh')
 PLOT_LEVEL_RANGES = {'phase': (-180, 180), 'mag': (-18, 18), 'coh': (0, 100), 'rta': (-120, 0)}
@@ -97,6 +95,7 @@ class Window(Q.QMainWindow):
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
         self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
         self.shutdown_failures=0; self.shutdown_pending=None
+        self._stop_job=None; self._close_after_stop=False
         self.last_audio_stop_reason=None; self.last_audio_counters={}
         root=Q.QWidget(); self.setCentralWidget(root)
         outer=Q.QVBoxLayout(root); outer.setContentsMargins(6,6,6,6); outer.setSpacing(4)
@@ -177,7 +176,7 @@ class Window(Q.QMainWindow):
         self.plot_viewports = {}
         self.hovered_plot = None
         self.cursor_log_frequency = None
-        self.smoothing = {}; self.octave_grids = {}; self.log_display_grids = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
+        self.smoothing = {}; self.octave_grids = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
         frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         minor=[(float(np.log10(f*2**(j/3))),'') for f in [15.75]+frequencies for j in (1,2) if 20<=f*2**(j/3)<=20000]
@@ -636,7 +635,7 @@ class Window(Q.QMainWindow):
         step=min(120,slot-self.spectro_last_slot) if self.spectro_last_slot is not None else 1
         self.spectro_last_slot=slot
         self.spectro_data[:-step]=self.spectro_data[step:]; self.spectro_data[-step:]=np.nan
-        e=self.engine; t=e.latest if e and e.latest_epoch==e.input_epoch and not self.held and not e.clipping and not e.stop_event.is_set() else None
+        e=self.engine; t=e.latest if self.audio_state=='running' and e and e.latest_epoch==e.input_epoch and not self.held and not e.clipping and not e.stop_event.is_set() else None
         if t is not None and t is not self.spectro_last_trace:
             try:self.spectro_data[-1]=spectrum_history_row(t.f,t.rta,t.fs,self.spectro_grid)
             except ValueError:pass
@@ -981,9 +980,16 @@ class Window(Q.QMainWindow):
 
     def set_noise(self, playing):
         playing=bool(playing) and self.audio_state=='running' and not self.held and self.noise_play.isEnabled()
-        if playing and self.engine is not None and self.engine.noise_gain==0 and not self.confirm('NOISE_CONFIRM'):
-            blocker=C.QSignalBlocker(self.noise_play); self.noise_play.setChecked(False); del blocker
-            playing=False
+        engine=self.engine
+        if playing and engine is not None and engine.noise_gain==0:
+            approved=self.confirm('NOISE_CONFIRM')
+            # A modal confirmation runs a nested Qt loop: the device may have
+            # disappeared, or Stop may have run, while the dialog was open.
+            playing=bool(approved and self.engine is engine and self.audio_state=='running'
+                         and not self.held and not engine.stop_event.is_set()
+                         and not engine._shutdown_requested and engine._pending_fault is None)
+            if not playing:
+                blocker=C.QSignalBlocker(self.noise_play); self.noise_play.setChecked(False); del blocker
         self.noise_play.setText('On' if playing else 'Off')
         if self.engine is not None:
             self.engine.noise_gain=10**(self.noise_level.value()/20) if playing else 0.
@@ -1059,21 +1065,46 @@ class Window(Q.QMainWindow):
         self.held=False; self.hold_btn.setChecked(False); self.hold_btn.setText('Ⅱ'); self.track_btn.setChecked(False); eng.track_enabled=False
         self.elapsed=time.monotonic()-self.started_at if self.started_at is not None else 0.; self.started_at=None
         self.noise_play.setChecked(False); self.noise_play.setEnabled(False)
+        eng.noise_gain=0.
+        self.status.setText('Stopping audio — waiting for driver')
+        # Demo has no native driver calls. Keep its synchronous teardown for
+        # the smoke test; real devices must never block the Qt event loop.
+        if self.demo:
+            self.finish_audio_stop(eng,valid,self.wait_audio_stop(eng))
+            return
+        done=threading.Event()
+        outcome=[]
+        self._stop_job=(eng,valid,done,outcome)
+        def stop_worker():
+            try:
+                outcome.append(self.wait_audio_stop(eng))
+            finally:
+                done.set()
+        threading.Thread(target=stop_worker,name='ui-audio-stop',daemon=True).start()
+
+    @staticmethod
+    def wait_audio_stop(eng):
         try:
             logging.info('Audio stop')
             eng.stop()
-        except AppError as error:
+            return True
+        except Exception as error:
+            logging.warning('Audio stop returned %s',getattr(error,'code',type(error).__name__))
+            return False
+
+    def finish_audio_stop(self,eng,valid,ok):
+        valid=bool(valid and ok)
+        if self.record_audio_shutdown(eng):
             valid=False
-            logging.warning('Audio stop returned %s',error.code)
-        finally:
-            if self.record_audio_shutdown(eng):
-                valid=False
-            self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
-            self.status.setText('Audio fault — restart application' if self.audio_fault else 'Stopped — driver cooldown (3 s)')
-            self.update_meters(); self.sync_audio_buttons()
+        self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
+        self.status.setText('Audio fault — restart application' if self.audio_fault else
+                            'Driver shutdown pending — Run locked' if self.shutdown_pending is not None else
+                            'Stopped — driver cooldown (3 s)')
+        self.update_meters(); self.sync_audio_buttons()
         if not valid:
-            self.live=None; self.last=None; self.clear_eq()
-        if valid and self.live is not None and self.auto_review.isChecked() and not getattr(self,'closing',False): self.review_live()
+            self.live=None; self.last=None; self.clear_eq(); self.redraw()
+        if valid and self.live is not None and self.auto_review.isChecked() and not getattr(self,'closing',False) and not self._close_after_stop:
+            self.review_live()
 
     def record_audio_shutdown(self,engine,*,reset_streak=True):
         self.last_audio_stop_reason=engine.stop_reason
@@ -1125,10 +1156,18 @@ class Window(Q.QMainWindow):
     def reset_average(self): self.audio_command('reset')
     def tick(self):
         now=time.monotonic()
+        if self._stop_job is not None:
+            eng,valid,done,outcome=self._stop_job
+            if done.is_set():
+                self._stop_job=None
+                self.finish_audio_stop(eng,valid,bool(outcome and outcome[0]))
         if self.shutdown_pending is not None and self.shutdown_pending.shutdown_finished.is_set():
             self.last_audio_counters=self.shutdown_pending.diagnostics()
             self.shutdown_pending=None
             self.restart_after=max(self.restart_after,now+3)
+        if self._close_after_stop and self.audio_state=='idle' and self.shutdown_pending is None:
+            self.close()
+            return
         self.update_spectrograph(now)
         if self.audio_state=='idle' and not self.audio_fault and self.shutdown_pending is None and now>=self.restart_after and (now-self.last_device_scan>=5 or self.device_change_pending and now-self.last_device_scan>=1): self.refresh()
         seconds=int(now-self.started_at if self.started_at is not None else self.elapsed)
@@ -1189,9 +1228,6 @@ class Window(Q.QMainWindow):
                 if ok: callback(result)
                 else: self.err(result)
         except queue.Empty: pass
-    def generator_display_limited(self):
-        return self.engine is not None and self.engine.noise_gain>0
-
     def display_coherence(self, trace):
         """Use the classic coherence for plots after the FFT has warmed up."""
         if trace.coh_raw is None:
@@ -1205,14 +1241,10 @@ class Window(Q.QMainWindow):
         if self.audio_state != 'running' or self.held or engine is None:
             return
         now=time.monotonic()
-        # Reduce visual workload if PortAudio reports new output underruns.
-        gaps=engine.output_gaps
-        previous=getattr(self,'render_gap_count',0)
-        if gaps>previous: self.render_backoff_until=now+5.
-        self.render_gap_count=gaps
-        interval = (UNDERRUN_RENDER_INTERVAL_MS if now < getattr(self, 'render_backoff_until', 0.)
-                    else LIVE_RENDER_INTERVAL_MS)
-        if self.render_timer.interval()!=interval: self.render_timer.setInterval(interval)
+        # Keep the renderer at its 16 ms cadence. Audio gaps are reported by
+        # the health monitor, not hidden by changing the display frame rate.
+        if self.render_timer.interval()!=LIVE_RENDER_INTERVAL_MS:
+            self.render_timer.setInterval(LIVE_RENDER_INTERVAL_MS)
         current = engine.latest if engine.latest_epoch == engine.input_epoch else None
         if current is not self.last_source:
             self.last_source = current
@@ -1234,8 +1266,7 @@ class Window(Q.QMainWindow):
         gated = kind in ('phase', 'mag')
         threshold = self.plot_coherence.value() / 100
         confidence=np.clip(np.nan_to_num(coherence,nan=0.),0,1) if gated else coherence
-        limited=live_key is not None and self.generator_display_limited()
-        points=GENERATOR_PLOT_POINTS if limited else 3072
+        points=3072
         regular_grid = bool(bands and len(frequencies)>1)
         curve.regular_grid = regular_grid
         if faint_curve is not None: faint_curve.regular_grid = regular_grid
@@ -1244,11 +1275,6 @@ class Window(Q.QMainWindow):
             if grid is None or not grid.matches(frequencies, bands, points):
                 grid = self.octave_grids[kind] = OctaveGrid(frequencies, bands, points)
             frequencies,values,confidence=octave_smooth(frequencies,values,confidence,bands,kind,grid=grid)
-        elif limited and len(frequencies)>points:
-            sampler=self.log_display_grids.get(kind)
-            if sampler is None or not np.array_equal(frequencies,sampler.source):
-                sampler=self.log_display_grids[kind]=LogDisplayGrid(frequencies,points)
-            frequencies,values,confidence=sampler.apply(values,confidence,gated)
         animate = live_key is not None and self.stable_display.isChecked()
         if animate:
             now=time.monotonic()
@@ -1356,7 +1382,7 @@ class Window(Q.QMainWindow):
             f=t.f[mask]; values=coherence[mask]*100
             if len(f)>1:
                 # Keep narrow coherence dips visible; Stable display already averages over time.
-                points=GENERATOR_PLOT_POINTS if live_only and self.generator_display_limited() else 3072
+                points=3072
                 grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),points)
                 values=np.interp(grid,np.log10(f),values)
                 if animate:
@@ -1372,9 +1398,6 @@ class Window(Q.QMainWindow):
         self.last_impulse_at=now
         ms,y=impulse_preview(t)
         plotted_ms,plotted_y=ms,y
-        if live_only and self.generator_display_limited() and len(ms)>GENERATOR_PLOT_POINTS:
-            subsample=np.linspace(0,len(ms)-1,GENERATOR_PLOT_POINTS,dtype=int)
-            plotted_ms,plotted_y=ms[subsample],y[subsample]
         if animate and len(ms):
             self.render_transition.submit('impulse-preview', self.impulse_curve, plotted_ms, plotted_y, now,
                                           duration=self.live_transition_duration(minimum_interval=.5))
@@ -1640,11 +1663,17 @@ class Window(Q.QMainWindow):
             r=rows[labels.index(choice)]; self.job(lambda:drivers.windows_driver('download',r),lambda v:self.report.setPlainText(json.dumps(v,indent=2)+'\nDownload cache only. Install using Windows Update when appropriate.'))
     def closeEvent(self,event):
         if getattr(self,'closing',False): event.accept(); return
-        if self.audio_state in ('starting','stopping'): event.ignore(); return
+        if self.audio_state in ('starting','stopping') or self.shutdown_pending is not None:
+            event.ignore(); return
         active=self.engine is not None
-        if active or self.dirty:
+        if not self._close_after_stop and (active or self.dirty):
             code='EXIT_ACTIVE_UNSAVED' if active and self.dirty else 'EXIT_ACTIVE' if active else 'EXIT_UNSAVED'
             if not self.confirm(code): event.ignore(); return
+        if active and not self.demo:
+            self._close_after_stop=True
+            self.stop()
+            event.ignore()
+            return
         self.closing=True; self.timer.stop(); self.render_timer.stop(); self.stop(); self.settings.hide()
         if self.spectro is not None:self.spectro.hide()
         if self.cross_wizard is not None:self.cross_wizard.hide()

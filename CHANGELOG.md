@@ -1,5 +1,12 @@
 # Lịch sử thay đổi
 
+## Unreleased — audio/UI safety
+
+- Keep the 16 ms render cadence during output underruns; preserve unsmoothed FFT bins with Pink Noise enabled.
+- Move hardware Stop waiting off the Qt event loop; prevent reopening while native shutdown is pending.
+- Revalidate generator confirmation after nested UI events; add mocked driver and display regression tests.
+
+
 ## v0.8.4 — bản QA, chưa phát hành
 
 - Khôi phục Phase 1/6 octave và nhịp vẽ 16 ms của bản cũ. Khi có underrun, nhịp vẽ giảm còn 34 ms.

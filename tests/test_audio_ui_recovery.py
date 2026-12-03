@@ -1,6 +1,7 @@
 """Window recovery and renderer checks with a fake Windows input stream."""
 
 import json
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ class AudioUIRecoveryTests(OffscreenCase):
                 window.start(False)
                 self.assertIsNotNone(window.engine)
                 window.stop()
+                self.wait_for(lambda: window.audio_state=='idle')
                 self.assertEqual(window.shutdown_failures,expected)
                 self.assertEqual(window.audio_fault,expected==3)
                 self.assertFalse(window.run_btn.isEnabled())
@@ -66,6 +68,62 @@ class AudioUIRecoveryTests(OffscreenCase):
         self.assertEqual(support['last_stop_reason'],'user_stop')
         self.assertEqual(support['audio_counters']['shutdown_errors'],1)
         self.assertIn('AUDIO_STOP_LIMIT',support['notification_codes'])
+
+    def test_native_stop_can_block_without_blocking_qt(self):
+        window=self.w
+        host='Windows WASAPI'
+        device={'hostapi':0,'max_input_channels':2,'max_output_channels':0}
+        entered=threading.Event()
+        release=threading.Event()
+        def open_stream(**settings):
+            stream=FakeStream(**settings)
+            def slow_stop(ignore_errors=True):
+                stream.events.append('stop')
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError('test failed to release stop')
+            stream.stop=slow_stop
+            return stream
+        window.device.addItem('Mock Windows input',(2,2,0,host))
+        window.device.setCurrentIndex(0)
+        with (
+            patch('smart_autophase.ui.window.sd.query_devices',return_value=device),
+            patch('smart_autophase.ui.window.sd.query_hostapis',return_value={'name':host}),
+            patch('smart_autophase.ui.window.sd.check_input_settings'),
+            patch('smart_autophase.ui.window.sd.InputStream',side_effect=open_stream),
+        ):
+            window.start(False)
+            engine=window.engine
+            self.assertIsNotNone(engine)
+            try:
+                window.stop()
+                self.wait_for(entered.is_set)
+                self.assertEqual(window.audio_state,'stopping')
+                self.assertFalse(window.run_btn.isEnabled())
+                self.assertEqual(engine.noise_gain,0.)
+                window.start(False)
+                self.assertIs(window.engine,engine)
+                window.tick()
+                self.assertFalse(engine.shutdown_finished.is_set())
+            finally:
+                release.set()
+                self.wait_for(lambda: window.audio_state=='idle')
+            self.assertTrue(engine.shutdown_finished.is_set())
+            self.assertIsNone(window.engine)
+
+    def test_generator_keeps_full_unsmoothed_frequency_grid(self):
+        _,trace=pink_room_measurement()
+        window=self.w
+        window.stable_display.setChecked(False)
+        window.smoothing['mag'].setCurrentIndex(window.smoothing['mag'].findData(0))
+        window.live=trace
+        window.engine=SimpleNamespace(noise_gain=.2,input_epoch=0,frames=8)
+        try:
+            window.redraw(live_only=True)
+            actual,_=window.curves['live','mag'].getOriginalDataset()
+            np.testing.assert_array_equal(actual,trace.f[trace.f>0])
+        finally:
+            window.engine=None
 
     def test_pink_measurement_reaches_bright_and_dim_plot_items(self):
         _,trace=pink_room_measurement()
