@@ -1,6 +1,6 @@
 # Smart AutoPhase EQ
 
-Ứng dụng đo âm thanh hai kênh REF/MIC cho Windows 10/11 x64. Dùng Python 3.12, NumPy/SciPy, PySide6, pyqtgraph và PortAudio qua sounddevice. Giao diện tiếng Việt và tiếng Anh. Phiên bản hiện tại là v0.8.4 dùng để kiểm thử.
+Ứng dụng đo âm thanh hai kênh REF/MIC cho Windows 10/11 x64. Dùng Python 3.12, NumPy/SciPy, PySide6, pyqtgraph và PortAudio qua sounddevice. Giao diện tiếng Việt và tiếng Anh. Phiên bản hiện tại là v1.0.0, ứng viên QA chưa được duyệt phát hành.
 
 Ứng dụng có hàm truyền H1, coherence, delay phân số, RTA/spectrograph, Auto EQ cut-only, Align và Auto Cross. Chế độ Demo dùng tín hiệu nội bộ và không phát ra loa. Tab AI là tùy chọn và yêu cầu xác nhận trước khi gửi dữ liệu.
 

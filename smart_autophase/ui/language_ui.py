@@ -150,6 +150,8 @@ TRANSLATIONS = {
   "LIVE — hardware input": "ĐANG ĐO — tín hiệu thiết bị thật",
   "Audio fault — restart application": "Lỗi âm thanh — khởi động lại ứng dụng",
   "Stopped — driver cooldown (3 s)": "Đã dừng — chờ driver (3 giây)",
+  "Stopping audio — waiting for driver": "Đang dừng âm thanh — chờ driver",
+  "Driver shutdown pending — Run locked": "Driver chưa đóng xong — khóa bắt đầu đo",
   "Measurement command busy": "Đang xử lý lệnh đo",
   "Preset applied. Generator remains muted until Run then On.": "Đã chọn mẫu đấu nối. Bộ phát vẫn tắt cho tới khi bắt đầu đo và bật phát.",
   "Ready — stopped": "Sẵn sàng — đã dừng",

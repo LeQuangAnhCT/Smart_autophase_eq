@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 import sys
 
-VERSION = '0.8.4'
+VERSION = '1.0.0'
 RELEASE_PAGE = 'https://github.com/LeQuangAnhCT/Smart_autophase_eq/releases'
 
 

@@ -1,6 +1,6 @@
 # Lịch sử thay đổi
 
-## Unreleased — audio/UI safety
+## v1.0.0 — bản QA, chưa phát hành
 
 - Keep the 16 ms render cadence during output underruns; preserve unsmoothed FFT bins with Pink Noise enabled.
 - Move hardware Stop waiting off the Qt event loop; prevent reopening while native shutdown is pending.

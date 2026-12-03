@@ -12,7 +12,7 @@
 
 Có thể truyền `--iscc` nếu Inno Setup nằm ngoài thư mục mặc định. Build tạo EXE QA chưa ký, file SHA-256 và `qa-release.json`. Quy trình chạy Demo offscreen trên đúng bản PyInstaller trước khi biên dịch bộ cài. Trong bundle có LICENSE, THIRD_PARTY_NOTICES và `runtime-versions.json` với phiên bản wheel, đường dẫn license và tên file native. Version trong NPZ là schema dữ liệu riêng.
 
-CI chạy Ruff kiểm lỗi cú pháp và tên biến, mypy với core và Bandit trên mã ứng dụng/build. Windows runner build, cài vào thư mục tạm, mở Demo và gỡ. Chỉ đính kèm file QA nếu người chạy workflow chọn đính kèm cho kiểm thử nội bộ đã được phép. Phát hành ra bên ngoài là bước riêng sau cổng duyệt.
+CI chạy Ruff kiểm lỗi cú pháp và tên biến, mypy với core và Bandit trên mã ứng dụng/build. Windows runner build, cài vào thư mục tạm, mở Demo và gỡ. Chỉ đính kèm file QA khi có yêu cầu kiểm thử được chủ dự án cho phép: chọn attach_qa_installer khi chạy workflow thủ công hoặc thêm [qa-installer] vào thông điệp commit trên main. Artifact không phải bản phát hành thương mại và có thể được người có quyền xem workflow tải xuống. Phát hành ra bên ngoài là bước riêng sau cổng duyệt.
 
 ## License và gói phụ thuộc
 
