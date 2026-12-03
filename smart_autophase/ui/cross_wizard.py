@@ -7,6 +7,7 @@ import pyqtgraph as pg
 from smart_autophase.core.display_processing import break_phase_wrap
 from smart_autophase.advisor.auto_cross import analyze, RCF_MODELS, TARGETS, complex_samples
 from smart_autophase.core.dsp import eq_curve
+from smart_autophase.core.measurement_quality import analysis_bins
 from smart_autophase.advisor import analysis as advisor
 import queue
 from smart_autophase.ui.language_ui import message_text
@@ -280,13 +281,13 @@ class CrossWizard(Q.QDialog):
         if t is None or e.frames<max(8,e.dsp.average_depth):return
         role=self.pending[1]; band={'SUB':(30,180),'FULL':(60,10000),'LOW':(30,500),'MID':(100,5000),'HIGH':(1000,16000)}[role]
         m=(t.f>=band[0])&(t.f<=band[1])
-        if np.count_nonzero(m&(t.coh>=.8)&np.isfinite(t.mag))<16:return
+        if np.count_nonzero(m&analysis_bins(t,min_coherence=.8))<16:return
         snapshot=self.w.calibrated(t).clone(role+' / '+self.model_fields[role].currentText(),['#eac56b','#5dd6b1','#a4aff7'][self.roles().index(role)]); snapshot.role=role; self.traces[role]=snapshot
         self.pending=None; self.step+=1; self.refresh_stage(); self.draw()
     def draw(self):
         self.refresh_visibility(); self.phase.clear(); self.mag.clear()
         for t in self.traces.values():
-            m=(t.f>=20)&(t.f<=20000)&(t.coh>=.8)
+            m=(t.f>=20)&(t.f<=20000)&analysis_bins(t,min_coherence=.8)
             f=t.f[t.f>0]; good=m[t.f>0]
             self.phase.plot(f,break_phase_wrap(np.where(good,t.phase[t.f>0],np.nan)),pen=pg.mkPen(t.color,width=1),name=t.role,connect='finite')
             self.mag.plot(f,np.where(good,t.mag[t.f>0],np.nan),pen=pg.mkPen(t.color,width=1),name=t.role,connect='finite')

@@ -10,6 +10,9 @@ class OctaveGrid:
     def __init__(self, f, bands, points=3072):
         self.source = f.copy()
         self.bands = bands
+        self.points = points
+        steps = np.diff(f)
+        self.bin_width = float(steps[0]) if np.allclose(steps, steps[0]) else 0.
         log_f = np.log2(f)
         grid = np.linspace(log_f[0], log_f[-1], points)
         self.frequencies = np.exp2(grid)
@@ -22,11 +25,46 @@ class OctaveGrid:
         self.interpolation = csr_matrix((weights, columns, np.arange(0, 2 * points + 1, 2)),
                                         shape=(points, len(f)))
 
-    def matches(self, f, bands):
-        return self.bands == bands and np.array_equal(f, self.source)
+    def matches(self, f, bands, points=3072):
+        return self.bands == bands and self.points == points and np.array_equal(f, self.source)
 
     def smooth(self, data):
         return uniform_filter1d(data, size=self.size, mode='constant', cval=0.)
+
+
+class LogDisplayGrid:
+    """Reuse actual source bins near a fixed log grid when smoothing is off."""
+
+    def __init__(self, f, points):
+        self.source = f.copy()
+        log_f = np.log2(f)
+        grid = np.linspace(log_f[0], log_f[-1], points)
+        right = np.clip(np.searchsorted(log_f, grid), 1, len(f)-1)
+        left = right-1
+        self.indices = np.unique(np.where(grid-log_f[left]<=log_f[right]-grid,left,right))
+        self.frequency = f[self.indices]
+
+    def apply(self, values, confidence, gated):
+        invalid=~np.isfinite(values)
+        if gated:
+            invalid|=confidence<=0
+        # Keep a break when decimation skipped any invalid samples.
+        bad=np.logical_or.reduceat(invalid,self.indices)
+        return self.frequency,np.where(bad,np.nan,values[self.indices]),confidence[self.indices]
+
+
+def _phase_slope(values, confidence, bin_width):
+    """Estimate the common phase slope from coherent adjacent FFT bins."""
+    if bin_width <= 0:
+        return 0.
+    stride = max(1, (len(values) - 1) // 1024)
+    left, right = values[:-1:stride], values[1::stride]
+    reliable = ((confidence[:-1:stride] >= .6) & (confidence[1::stride] >= .6)
+                & np.isfinite(left) & np.isfinite(right))
+    offsets = (right[reliable] - left[reliable] + 180) % 360 - 180
+    if len(offsets) < 16:
+        return 0.
+    return float(np.median(offsets)) / bin_width
 
 
 def octave_smooth(f,values,confidence,bands,kind,points=3072,*,grid=None):
@@ -41,7 +79,11 @@ def octave_smooth(f,values,confidence,bands,kind,points=3072,*,grid=None):
     weights=np.where(finite,confidence if gated else 1.,0.)
     weight=smooth(sample(weights))
     finite_support=sample(finite.astype(float))
-    if kind=='phase':source=np.exp(1j*np.deg2rad(np.where(finite,values,0)))
+    if kind=='phase':
+        # A propagation delay rotates through several turns within a wide
+        # window. Average its residual and restore the phase at each center.
+        slope = _phase_slope(values, confidence, grid.bin_width)
+        source = np.exp(1j * np.deg2rad(np.where(finite, values - slope * f, 0)))
     elif kind=='mag':source=10**(np.clip(np.where(finite,values,0),-300,300)/10)
     else:source=np.where(finite,values,0)
     sampled=sample(source*weights)
@@ -49,9 +91,13 @@ def octave_smooth(f,values,confidence,bands,kind,points=3072,*,grid=None):
     valid=(weight>1e-12)&(finite_support>=.999)
     if kind=='phase':
         valid&=np.abs(averaged)>=.2
-        averaged=np.angle(averaged,deg=True)
+        averaged=(np.angle(averaged,deg=True) + slope * grid.frequencies + 180) % 360 - 180
     elif kind=='mag':averaged=10*np.log10(np.maximum(averaged,1e-30))
-    confidence=np.minimum(sample(confidence),weight/np.maximum(smooth(finite_support),1e-30)) if gated else np.ones_like(grid.frequencies)
+    if gated:
+        support = smooth(finite_support)
+        confidence = np.clip(np.minimum(sample(confidence), weight / np.maximum(support, 1e-30)), 0, 1)
+    else:
+        confidence = np.ones_like(grid.frequencies)
     return grid.frequencies,np.where(valid,averaged,np.nan),confidence
 
 class RMSMeter:
@@ -77,8 +123,8 @@ class DisplayAverage:
             if 0<dt<2 and np.array_equal(f,pf):
                 both=valid&np.isfinite(py); a=-np.expm1(-dt/self.tau)
                 if phase:
-                    z=(1-a)*np.exp(1j*np.deg2rad(py[both]))+a*np.exp(1j*np.deg2rad(y[both]))
-                    out[both]=np.where(abs(z)>1e-6,np.angle(z,deg=True),np.nan)
+                    delta = (y[both] - py[both] + 180) % 360 - 180
+                    out[both] = (py[both] + a * delta + 180) % 360 - 180
                 elif power:
                     out[both]=10*np.log10((1-a)*10**(np.clip(py[both],-300,300)/10)+a*10**(np.clip(y[both],-300,300)/10))
                 else: out[both]=py[both]+a*(y[both]-py[both])
@@ -122,6 +168,8 @@ class RenderTransition:
         f=np.asarray(f); y=np.asarray(y)
         old=self.entries.get(key)
         if old is not None and old[0] is curve and np.array_equal(old[1],f):
+            if np.array_equal(old[3],y,equal_nan=True):
+                return
             start=self.value(old,now)
         else:
             start=y.copy()

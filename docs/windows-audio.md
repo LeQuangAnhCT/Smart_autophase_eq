@@ -4,7 +4,7 @@
 
 Shortcut cài đặt mặc định dùng `--safe-audio`, ẩn thiết bị ASIO trong danh sách. Shortcut **Smart AutoPhase EQ (ASIO)** dùng chế độ có ASIO. ASIO cần xác nhận một lần mỗi phiên. Demo không mở stream phần cứng.
 
-Nếu Windows từng tự restart khi Run/Stop, dùng Demo hoặc Safe Audio trong khi kiểm tra driver chính hãng, Event Viewer, Reliability Monitor hoặc minidump. Sau Stop có cooldown 3 giây. Lỗi shutdown chặn mở lại stream trong phiên. Nếu endpoint hotplug không xuất hiện sau Refresh, khởi động lại ứng dụng để nạp danh sách thiết bị.
+Nếu Windows từng tự restart khi Run/Stop, dùng Demo hoặc Safe Audio trong khi kiểm tra driver chính hãng, Event Viewer, Reliability Monitor hoặc minidump. Sau Stop có cooldown 3 giây. Nếu một lệnh đóng driver lỗi, có thể thử Run lại sau cooldown khi lệnh native đã trả về. Ba lần đóng lỗi liên tiếp sẽ khóa Run và hướng dẫn cắm lại USB hoặc khởi động lại app. Nếu endpoint hotplug không xuất hiện sau Refresh, khởi động lại ứng dụng để nạp danh sách thiết bị.
 
 ## REF, MIC và generator
 
@@ -12,6 +12,7 @@ Nếu Windows từng tự restart khi Run/Stop, dùng Demo hoặc Safe Audio tro
 - Chọn ngõ ra tương thích cùng host API, hoặc chọn **Input only (external generator)**. WASAPI shared có thể dùng endpoint input/output riêng. ASIO duplex yêu cầu cùng thiết bị. Nếu driver từ chối duplex hay sample rate, thử chế độ input-only và nguồn phát ngoài.
 - Có thể dùng preset IN 1 MIC / IN 2 REF / OUT 1 loopback / OUT 2 speaker. Kiểm tra dây thật trước khi xác nhận. Chế độ paired gửi cùng tín hiệu đến cặp ngõ ra. Chọn speaker-only nếu không dùng ngõ paired.
 - Run khởi động generator ở trạng thái tắt tiếng. Giảm mức ampli/loa trước khi bấm On. Mức −10 dBFS trong ứng dụng là giới hạn peak số của generator. Hold và Stop tắt generator. REF vẫn đo tín hiệu vào đã chọn.
+- Lỗi của một khối đo làm reset averaging và không làm mute đầu ra. Stop yêu cầu giảm gain trong khoảng 30 ms, đợi callback tới 300 ms và thử đóng stream bằng lệnh stop. Nếu thiết bị đã mất callback, app ghi timeout và tiếp tục đóng. Báo cáo hỗ trợ có mã dừng và bộ đếm audio.
 
 ## Driver Manager
 

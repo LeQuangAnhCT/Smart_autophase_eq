@@ -135,6 +135,19 @@ class StorageContractTests(unittest.TestCase):
         self.assertEqual((trace.fs, trace.delay_samples), (48000, 137))
         np.testing.assert_array_equal(trace.f, self.trace.f)
 
+    def test_legacy_npz_and_csv_keep_missing_transfer_bins(self):
+        self.trace.mag[3] = np.nan
+        self.trace.phase[3] = np.nan
+        rows = [[100*i, 'nan' if i == 3 else 0, 'nan' if i == 3 else 0,
+                 .3 if i == 3 else .9, -60, 137, 48000] for i in range(32)]
+        for path in (self.write_npz(), self.write_csv(rows)):
+            with self.subTest(format=path.suffix):
+                trace = load_captures(path)[0]
+                self.assertTrue(np.isnan(trace.mag[3]))
+                self.assertTrue(np.isnan(trace.phase[3]))
+                self.assertTrue(np.isfinite(trace.mag[4]))
+                self.assertIsNone(trace.snr_db)
+
     def test_csv_missing_fields_bad_values_and_metadata(self):
         with self.assertRaises(ValueError):
             load_captures(self.write_csv([], FIELDS[:2]))

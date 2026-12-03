@@ -2,6 +2,7 @@
 import unittest
 import numpy as np
 from smart_autophase.core.dsp import Analyzer
+from smart_autophase.core.measurement_quality import analysis_bins
 from smart_autophase.core.spectral_statistics import SpectralWeights, corrected_coherence
 
 
@@ -64,7 +65,7 @@ class SpectralStatisticsTests(unittest.TestCase):
         for _ in range(80):trace=analyzer.push(rng.normal(0,.02,(2048,2)))
         band=(trace.f>=1000)&(trace.f<=18000)
         self.assertLess(np.mean(trace.coh[band]),.1)
-        self.assertLess(np.mean(np.isfinite(trace.mag[band])),.02)
+        self.assertLess(np.mean(analysis_bins(trace,phase=True)[band]),.02)
 
     def test_correction_preserves_perfect_coherence_and_bounds(self):
         result=corrected_coherence(np.array([0.,.5,1.]),np.full(3,10.))

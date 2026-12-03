@@ -29,7 +29,7 @@ Mã ứng dụng dùng giấy phép thương mại độc quyền theo lựa ch�
 ## Log, hỗ trợ và dữ liệu AI
 
 - Audio log nằm trong thư mục dữ liệu cục bộ Qt, xoay ở khoảng 1 MiB và giữ hai bản cũ. Fault log ghi lỗi/stack cục bộ, được chuyển sang bản cũ khi vượt 1 MiB vào lần mở app tiếp theo. Phiên bản và chế độ Safe Audio được ghi lúc khởi động. Khóa API bị che ở đường log chuẩn.
-- **Trợ giúp → Xuất báo cáo hỗ trợ** hiển thị JSON trước khi lưu. Báo cáo gồm phiên bản, nền tảng, trạng thái đo, bộ đếm audio nếu engine đang chạy và mã thông báo gần đây. Không có nội dung log, tệp đo, đường dẫn hay khóa API. Người dùng chọn có lưu và có chia sẻ tệp hay không. Cần đọc lại log thô nếu muốn tự chia sẻ vì log có thể chứa chi tiết môi trường.
+- **Trợ giúp → Xuất báo cáo hỗ trợ** hiển thị JSON trước khi lưu. Báo cáo gồm phiên bản, nền tảng, trạng thái đo, lý do dừng gần nhất, bộ đếm audio và mã thông báo gần đây. Bộ đếm cuối phiên vẫn có sau khi Stop. Không có nội dung log, tệp đo, đường dẫn hay khóa API. Người dùng chọn có lưu và có chia sẻ tệp hay không. Cần đọc lại log thô nếu muốn tự chia sẻ vì log có thể chứa chi tiết môi trường.
 - Tab AI độc lập với báo cáo hỗ trợ. App yêu cầu xác nhận từng lần trước khi gửi các điểm đo đã lấy mẫu, tên/role trace và phân tích DSP tới Chat Completions. Không gửi raw audio. Người dùng cần có quyền chia sẻ dữ liệu đo. Rà chính sách quyền riêng tư, nơi nhận dữ liệu, mục đích, quyền truy cập, thời gian lưu và cơ chế xóa dữ liệu theo tài khoản/khu vực thực tế. [OpenAI API Data Controls](https://developers.openai.com/api/docs/guides/your-data)
 
 ## Cổng phát hành

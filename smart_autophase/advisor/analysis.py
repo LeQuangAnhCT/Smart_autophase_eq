@@ -4,6 +4,7 @@ import numpy as np
 from scipy import signal
 from smart_autophase.core.dsp import Trace, propose_eq, eq_curve, narrow_dips
 from smart_autophase.core.errors import AppError
+from smart_autophase.core.measurement_quality import analysis_bins
 from smart_autophase.core.validation import analysis_range
 
 ROLES = ['Full / Main','Sub','Low','Mid','High','Monitor','Fill','Delay speaker','Other']
@@ -26,6 +27,12 @@ def sample(t,f):
     coh=np.minimum(t.coh[i],t.coh[j])
     ph=np.deg2rad(t.phase[i]); step=np.angle(np.exp(1j*np.deg2rad(t.phase[j]-t.phase[i])))
     phase=ph+w*step-2*np.pi*f*t.delay_samples/t.fs
+    support=analysis_bins(t)
+    adjacent=support[i]&support[j]
+    # Keep weak live bins out of both the sampled result and contextual
+    # calculations such as the local magnitude median used for notch rejection.
+    mag=np.where(adjacent,mag,np.nan)
+    phase=np.where(adjacent,phase,np.nan)
     valid=(idx>0)&(idx<len(t.f))&(f>=2*np.median(np.diff(t.f)))&(f<=t.fs*.45)&np.isfinite(mag)&np.isfinite(phase)&np.isfinite(coh)
     return mag,phase,coh,valid
 

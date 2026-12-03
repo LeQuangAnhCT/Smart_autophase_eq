@@ -12,7 +12,9 @@ Chọn **Mic TF calibration** để dùng file tùy chọn. Dùng cột tần s�
 
 ## Đọc đồ thị và lưu trace
 
-Coherence và SNR theo bin giúp nhận biết dải có dữ liệu tin cậy. Dùng **Clarity** để xem thêm các đoạn dưới ngưỡng coherence. Làm mượt và chuyển tiếp khi vẽ chỉ thay đổi hiển thị. RTA đọc dBFS RMS với tùy chọn băng octave. Spectrograph giữ lịch sử 60 giây của phổ MIC. Impulse preview là ước lượng từ TF giới hạn theo dải và coherence.
+Coherence và SNR theo bin giúp nhận biết dải có dữ liệu tin cậy. **Min. coherence** đặt ngưỡng đường đậm. **Clarity** mở dần đường mờ dưới ngưỡng. Ở 100%, mọi bin hữu hạn có coherence dương đủ điều kiện hiển thị, tùy smoothing, điểm ngắt pha và lưới vẽ. Sàn công suất REF/MIC, coherence bằng 0 và NaN từ capture cũ vẫn có thể tạo khoảng trống.
+
+Các điều khiển hiển thị không đổi tiêu chí chọn bin của EQ, Align, Capture hay Impulse Preview. Khi trace có thống kê SNR, phân tích vẫn giữ sàn 3,01 dB trước khi xét ngưỡng coherence riêng. Khi phát generator, đồ thị trực tiếp dùng lưới nhỏ hơn để giảm tải. RTA đọc dBFS RMS với tùy chọn băng octave. Spectrograph giữ lịch sử 60 giây của phổ MIC.
 
 Save/Open dùng NPZ. Bản hiện tại đọc NPZ v1 và có thể ghi v2 khi cần giữ delay phân số hay metadata mới. CSV có thể giữ dấu nguồn đo và thông tin calibration. Capture từ mô hình tổng hợp có nhãn SYNTH. CSV cũ thiếu thông tin nguồn vẫn có thể xem nhưng có thể bị chặn ở các phép phân tích cần nguồn đo xác định.
 

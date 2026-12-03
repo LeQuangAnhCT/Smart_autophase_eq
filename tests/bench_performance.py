@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import sys
 from time import perf_counter_ns
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -20,7 +21,7 @@ from PySide6 import QtGui
 from ui_test_support import OffscreenCase
 from test_audio_faults import AudioFaultTests
 from smart_autophase.audio import AudioEngine
-from smart_autophase.core.dsp import Analyzer
+from smart_autophase.core.dsp import Analyzer, Trace
 
 
 def timings(fn, repetitions, warmup=10):
@@ -134,6 +135,70 @@ def display_benchmark(trace, repetitions):
         case.doCleanups()
 
 
+def generator_display_benchmark(bands, repetitions=48):
+    """Finite live traces with many visible low-coherence bins, no hardware."""
+    OffscreenCase.setUpClass()
+    case = OffscreenCase()
+    case.setUp()
+    window = case.w
+    try:
+        window.resize(1280, 800)
+        window.timer.stop()
+        window.render_timer.stop()
+        for kind in ('mag', 'phase'):
+            window.smoothing[kind].setCurrentIndex(window.smoothing[kind].findData(bands))
+        window.plot_coherence.setValue(60)
+        window.clarity.setValue(75)
+        window.engine = SimpleNamespace(noise_gain=.2, output_gaps=0, input_epoch=0, fs=48000,
+                                        latest=None, latest_epoch=0,
+                                        dsp=SimpleNamespace(hop=32768))
+        window.audio_state = 'starting'
+        window.audio_state = 'running'
+        f = np.fft.rfftfreq(65536, 1/48000)
+        scale = np.log2(np.maximum(f, 20)/20)
+        coh = .62 + .34*np.sin(scale*25)
+        traces = [Trace(f, 6*np.sin(scale+i*.06), 135*np.sin(scale*2+i*.03),
+                        coh, np.full_like(f, -60), 48000, 0)
+                  for i in range(8)]
+        image = QtGui.QImage(window.size(), QtGui.QImage.Format.Format_RGB32)
+        counts = {key: [] for key in ('redraw', 'set_curve_data_total', 'render_live_frame', 'paint')}
+        set_curve = window.set_curve_data
+        curve_ns = 0
+
+        def timed_curve(*args, **kwargs):
+            nonlocal curve_ns
+            start = perf_counter_ns()
+            set_curve(*args, **kwargs)
+            curve_ns += perf_counter_ns() - start
+
+        with patch.object(window, 'set_curve_data', side_effect=timed_curve):
+            for i in range(repetitions+6):
+                window.live = traces[i % len(traces)]
+                curve_ns = 0
+                start = perf_counter_ns()
+                window.redraw(live_only=True)
+                redraw_done = perf_counter_ns()
+                window.render_live_frame()
+                render_done = perf_counter_ns()
+                window.render(image)
+                paint_done = perf_counter_ns()
+                if i >= 6:
+                    for points, elapsed in zip(counts.values(), (
+                            redraw_done-start, curve_ns, render_done-redraw_done, paint_done-render_done)):
+                        points.append(elapsed/1e6)
+        result = {key: {'p50_ms': float(np.median(points)), 'p95_ms': float(np.percentile(points, 95))}
+                  for key, points in counts.items()}
+        result['render_interval_ms'] = window.render_timer.interval()
+        result['curve_points'] = {':'.join(key): len(curve.getOriginalDataset()[0])
+                                  for key, curve in window.curves.items()
+                                  if curve.getOriginalDataset()[0] is not None}
+        return result
+    finally:
+        window.engine = None
+        case.tearDown()
+        case.doCleanups()
+
+
 def peak_working_set():
     if sys.platform == 'win32':
         class Counters(ctypes.Structure):
@@ -155,8 +220,15 @@ def peak_working_set():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--generator-display', action='store_true', help='Measure a finite live display with pink noise active')
     parser.add_argument('--check', action='store_true', help='Exit nonzero if a performance budget fails')
     args = parser.parse_args()
+    if args.generator_display:
+        report = json.dumps({str(bands): generator_display_benchmark(bands) for bands in (0, 12)}, indent=2)+'\n'
+        if args.output:
+            args.output.write_text(report, encoding='utf-8')
+        print(report)
+        return 0
     startup_peak = peak_working_set()
     callbacks = {f'{mode}_{frames}': callback_benchmark(48000, frames, 2400, mode == 'duplex')
                  for frames in (128, 1024) for mode in ('input', 'duplex')}

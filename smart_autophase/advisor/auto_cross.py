@@ -4,6 +4,7 @@ from scipy.ndimage import median_filter
 from smart_autophase.core.dsp import eq_curve
 from smart_autophase.advisor import analysis as advisor
 from smart_autophase.core.errors import AppError
+from smart_autophase.core.measurement_quality import analysis_bins
 
 # Model names are identification only; no guessed manufacturer limits/presets.
 RCF_MODELS={
@@ -32,13 +33,15 @@ def crossover(a,b,lo,hi,threshold=.8):
     valid=va&vb&(ma>=np.percentile(ma[va],85)-18)&(mb>=np.percentile(mb[vb],85)-18)&(abs(ma-mb)<=10)
     phase=np.angle(x*np.conj(y),deg=True)
     score_sum=20*np.log10(np.maximum(abs(x+y),1e-12)/np.maximum(abs(x)+abs(y),1e-12))
+    native_support=[analysis_bins(t,phase=True,min_coherence=threshold) for t in (a,b)]
     candidates=[]
     for fc in np.geomspace(lo,hi,100):
         band=(f>=fc/2**.25)&(f<=fc*2**.25)
         good=band&valid
         if good.sum()<12 or good.sum()<.85*band.sum():continue
         # Require independent measured bins, not just interpolated points.
-        bins=min(np.count_nonzero((t.f>=fc/2**.25)&(t.f<=fc*2**.25)&(t.coh>=threshold)) for t in (a,b))
+        bins=min(np.count_nonzero((t.f>=fc/2**.25)&(t.f<=fc*2**.25)&support)
+                 for t,support in zip((a,b),native_support))
         if bins<6:continue
         delta=float(np.median(abs(phase[good])))
         p90=float(np.percentile(abs(phase[good]),90))

@@ -18,12 +18,14 @@ class StabilityTests(unittest.TestCase):
     def test_shutdown_failure_no_double_close(self):
         e=AudioEngine(48000,4096)
         stream=MagicMock()
-        stream.abort.side_effect=RuntimeError('driver error')
+        stream.stop.side_effect=RuntimeError('driver stop error')
+        stream.abort.side_effect=RuntimeError('driver abort error')
         e.stream=stream
-        with self.assertRaises(RuntimeError): e.stop()
+        with self.assertRaisesRegex(ValueError,'AUDIO_STOP'): e.stop()
         self.assertEqual(e._state,'fault')
-        with self.assertRaises(RuntimeError): e.stop()
+        e.stop()
         stream.close.assert_called_once()
+        stream.stop.assert_called_once()
         stream.abort.assert_called_once()
 
     def test_start_failure_cleanup(self):

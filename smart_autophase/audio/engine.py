@@ -5,14 +5,42 @@ if safe_audio_requested():
     os.environ.pop('SD_ENABLE_ASIO',None)
 else:
     os.environ.setdefault('SD_ENABLE_ASIO','1')
-import queue, threading, time
+from enum import StrEnum
+import logging
+from pathlib import Path
+import queue, threading, time, traceback
+from time import perf_counter
 import numpy as np
 from scipy import signal
 import sounddevice as sd
 from smart_autophase.core.dsp import Analyzer
 from smart_autophase.core.display_processing import RMSMeter
 from smart_autophase.core.errors import AppError
+from smart_autophase.core.validation import audio_block
 from smart_autophase.audio.audio_ring import AudioRing
+from smart_autophase.audio.playback import PinkPlayback
+
+
+DSP_ERROR_LIMIT = 50
+STALL_SECONDS = 5.
+FADE_WAIT_SECONDS = .300
+NATIVE_STOP_WAIT_SECONDS = 1.5
+log = logging.getLogger(__name__)
+
+
+class StopReason(StrEnum):
+    USER_STOP = 'user_stop'
+    START_FAILED = 'start_failed'
+    CALLBACK_ABORT = 'callback_abort'
+    DEVICE_STALL = 'device_stall'
+    DEVICE_ERROR = 'device_error'
+    DSP_ERROR_LIMIT = 'dsp_error_limit'
+
+
+def _stack_signature(frames):
+    # Omit all path prefixes, source text and exception messages from audio diagnostics.
+    return ' > '.join(f'{Path(frame.filename).name}:{frame.lineno}:{frame.name}'
+                      for frame in frames[-12:])
 
 def pink_noise(fs):
     """Periodic, band limited pink noise normalized to unit peak."""
@@ -33,10 +61,33 @@ class AudioEngine:
         self._state = 'new'
         self.noise_gain = 0.
         self.callback_max_ms=0.; self.callback_slow=0; self.callback_count=0; self.output_last_gap_at=0.; self.output_last_gap_status=''; self.callback_last_at=None; self.callback_max_interval_ms=0.
-        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self.input_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.rms_meter=RMSMeter(fs); self.track_enabled=False; self._track_candidate=None
+        self.generator_available=False; self.output_gaps=0; self.input_gaps=0; self.queue_gaps=0; self._input_epoch=0; self._dsp_epoch=0; self.latest_epoch=-1; self.callback_fault=None; self.rms_meter=RMSMeter(fs); self.track_enabled=False; self._track_candidate=None
         self.dsp=Analyzer(fs,n); self.fs=fs; self.blocks=AudioRing(max(131072,2*self.dsp.fs)); self.commands=queue.Queue(maxsize=4); self.results=queue.Queue(); self.stop_event=threading.Event(); self.stream=None; self.thread=None; self.demo_thread=None; self.dropped=0; self.latest=None; self.levels=(-120.,-120.); self.clipping=False; self.frames=0
+        self.dsp_errors=0; self._consecutive_dsp_errors=0; self._queue_gaps_seen=0
+        self.command_errors=0; self.shutdown_errors=0; self.callback_errors=0
+        self.stop_reason=None
+        self._pending_fault=None
+        self.shutdown_finished=threading.Event()
+        self._shutdown_requested=False
+        self._shutdown_timed_out=False
+        self._shutdown_phase='idle'
+        self._player=None
+        self._rendering=False
+        self._fade_done=False
+
+    @property
+    def input_epoch(self):
+        return self._input_epoch+self._dsp_epoch
+
+    def diagnostics(self):
+        return dict(input_gaps=self.input_gaps, output_gaps=self.output_gaps,
+                    queue_gaps=self.queue_gaps, queue_depth=self.blocks.qsize(),
+                    callback_slow=self.callback_slow, callback_max_ms=round(self.callback_max_ms,3),
+                    dsp_errors=self.dsp_errors, callback_errors=self.callback_errors,
+                    shutdown_errors=self.shutdown_errors, command_errors=self.command_errors)
+
     def _put(self,data,status=False,ref=0,mic=1):
-        if self.stop_event.is_set(): return
+        if self._shutdown_requested: return
         self.last_audio_block=time.monotonic()
         # A duplex output underrun is not an input discontinuity. The actual
         # electrical REF input already records the emitted stimulus.
@@ -45,26 +96,38 @@ class AudioEngine:
         if output_gap and not getattr(status,'priming_output',False):
             self.output_gaps+=1; self.output_last_gap_at=self.last_audio_block; self.output_last_gap_status=status
         if input_gap:
-            self.input_gaps+=1; self.dropped+=1; self.input_epoch+=1
+            self.input_gaps+=1; self.dropped+=1; self._input_epoch+=1
             return  # PortAudio may have inserted missing/zero samples in this block.
-        if not self.blocks.write(data,self.input_epoch,ref,mic):
-            self.queue_gaps+=1; self.dropped+=1; self.input_epoch+=1
+        if not self.blocks.write(data,self._input_epoch,ref,mic):
+            self.queue_gaps+=1; self.dropped+=1; self._input_epoch+=1
 
     def _callback_failed(self,exc):
-        self.callback_fault=f'{type(exc).__name__}: {exc}'
-        self.noise_gain=0.
-        self.stop_event.set()
+        self.callback_errors+=1
+        self.callback_fault=type(exc).__name__
+        self._request_fault(StopReason.CALLBACK_ABORT,exc)
+
+    def _request_fault(self,reason,exc=None):
+        # Called by the producer as well as the worker. The worker performs
+        # the logging and hands the stream to a single shutdown coordinator.
+        if self._pending_fault is None:
+            self._pending_fault=(reason,exc.__traceback__ if exc is not None else None)
 
     def start(self,device=None,ref=0,mic=1,demo=False,noise_output=None,noise_pair=False,output_device=None):
-        with self._state_lock:
-            if self._state != 'new': raise RuntimeError('Audio engine is single-use')
-            self._state = 'starting'
-            try:
+        try:
+            with self._state_lock:
+                if self._state != 'new': raise RuntimeError('Audio engine is single-use')
+                self._state = 'starting'
                 self._start(device,ref,mic,demo,noise_output,noise_pair,output_device)
                 self._state = 'running'
-            except Exception:
-                self.stop()
-                raise
+        except Exception as exc:
+            if self._state=='starting':
+                self._request_fault(StopReason.START_FAILED,exc)
+                try:
+                    self.stop()
+                except AppError:
+                    # The coordinator already recorded the failed stage.
+                    log.warning('Audio startup cleanup incomplete')
+            raise
 
     def _start(self,device,ref,mic,demo,noise_output,noise_pair,output_device=None):
         if not demo:
@@ -75,7 +138,7 @@ class AudioEngine:
             asio='ASIO' in host.upper()
             input_ref,input_mic=(0,1) if asio else (ref,mic)
             def callback(indata,frames,time_info,status):
-                if self.stop_event.is_set(): return
+                if self._shutdown_requested or self._pending_fault is not None: return
                 try:
                     self._put(indata,status,input_ref,input_mic)
                 except Exception as exc:
@@ -93,12 +156,6 @@ class AudioEngine:
                     raise ValueError('Select a valid output on the same host API as the input.')
                 if extra is not None and output_device!=device: raise ValueError('ASIO requires input and output on the same device')
                 if extra is None and 'WASAPI' not in host.upper(): raise ValueError('Generator supports WASAPI and ASIO only')
-                waveform = pink_noise(self.fs)
-                ramp_indices = np.arange(4096, dtype=np.float64)
-                ramp_work = np.empty_like(ramp_indices)
-                ramp_gain = np.empty(len(ramp_indices), dtype=np.float32)
-                offset = 0
-                gain = 0.
                 self.noise_gain = 0.
                 max_outputs=int(outdev['max_output_channels'])
                 if extra is not None:
@@ -116,60 +173,37 @@ class AudioEngine:
                     output_settings=sd.WasapiSettings(exclusive=False)
                     extra=sd.WasapiSettings(exclusive=False)
                 sd.check_output_settings(device=output_device,channels=output_count,samplerate=self.fs,dtype='float32',extra_settings=output_settings)
+                player = self._player = PinkPlayback(pink_noise(self.fs),self.fs,output_count,selected,paired)
 
                 def render(indata, outdata, frames, time_info, status):
-                    nonlocal offset, gain
                     if self.stop_event.is_set():
                         outdata.fill(0); return
-                    target = max(0., min(self.noise_gain, 0.31622776601683794))
-                    # Only clear unused channels; active channels are overwritten below.
-                    if output_count>1 and paired is None:
-                        outdata.fill(0)
-                    elif output_count>2:
-                        outdata.fill(0)
-                    output = outdata[:, selected]
-                    if gain or target:
-                        written = 0
-                        while written < frames:
-                            count = min(frames - written, len(waveform) - offset)
-                            if gain==target:
-                                np.multiply(waveform[offset:offset + count], gain, out=output[written:written + count])
-                            else:
-                                output[written:written + count] = waveform[offset:offset + count]
-                            offset = (offset + count) % len(waveform)
-                            written += count
-                        if gain != target:
-                            step=.1*frames/(.03*self.fs)
-                            end=gain+max(-step,min(step,target-gain))
-                            slope=(end-gain)/max(1,frames-1)
-                            for start in range(0,frames,len(ramp_indices)):
-                                count=min(frames-start,len(ramp_indices))
-                                work=ramp_work[:count]
-                                envelope=ramp_gain[:count]
-                                np.add(ramp_indices[:count],start,out=work)
-                                np.multiply(work,slope,out=work)
-                                np.add(work,gain,out=envelope)
-                                if start+count==frames and frames>1: envelope[-1]=end
-                                output[start:start+count]*=envelope
-                        else:
-                            end=target
-                    else:
-                        output.fill(0); end=0.
-                    if paired is not None: outdata[:,paired]=output
-                    gain=end
-                    callback(indata, frames, time_info, status)
+                    fading = self._shutdown_requested or self._pending_fault is not None
+                    player.render(outdata, frames, 0. if fading else self.noise_gain)
+                    if fading and player.gain==0. and not player.remaining:
+                        self._fade_done=True
+                    if not fading:
+                        try:
+                            self._put(indata,status,input_ref,input_mic)
+                        except Exception as exc:
+                            # The output buffer is still writable. Request
+                            # shutdown without aborting the remaining fade.
+                            self._callback_failed(exc)
 
                 def duplex(indata,outdata,frames,time_info,status):
                     started=time.monotonic()
                     if self.callback_last_at is not None:
                         self.callback_max_interval_ms=max(self.callback_max_interval_ms,(started-self.callback_last_at)*1000)
                     self.callback_last_at=started
+                    self._rendering=True
                     try: render(indata,outdata,frames,time_info,status)
-                    except sd.CallbackAbort:
-                        outdata.fill(0); raise
                     except Exception as exc:
-                        outdata.fill(0); self._callback_failed(exc); raise sd.CallbackAbort
+                        self._callback_failed(exc)
+                        try: outdata.fill(0)
+                        except Exception: self.callback_errors+=1
+                        raise sd.CallbackAbort
                     finally:
+                        self._rendering=False
                         elapsed=time.monotonic()-started; self.callback_count+=1
                         self.callback_max_ms=max(self.callback_max_ms,elapsed*1000)
                         if elapsed>frames/self.fs*.8: self.callback_slow+=1
@@ -193,12 +227,18 @@ class AudioEngine:
             x=rng.normal(0,.09,n); y,zi=signal.sosfilt(sos,x,zi=zi); data=np.r_[tail,y]; tail=data[-lag:]; y=data[:n]*1.7+rng.normal(0,.001,n)
             self._put(np.column_stack((x,y)).astype(np.float32)); deadline+=n/self.fs; self.stop_event.wait(max(0,deadline-time.monotonic()))
     def _work(self):
-        seen=0
+        seen=None
         scratch=np.empty((self.blocks.capacity,2),np.float32)
-        while not self.stop_event.is_set():
+        while not self._shutdown_requested and self._pending_fault is None:
+            lost=self.queue_gaps-self._queue_gaps_seen
+            if lost:
+                self._queue_gaps_seen+=lost
+                self._measurement_error('ring_full',count=lost)
+                seen=None
+                if self._pending_fault is not None: return
             try:
                 for _ in range(4):
-                    if self.stop_event.is_set(): return
+                    if self._shutdown_requested or self._pending_fault is not None: return
                     cmd,arg=self.commands.get_nowait()
                     try:
                         if cmd=='loopback':
@@ -236,65 +276,161 @@ class AudioEngine:
                                         self.dsp.set_delay(lag); self.latest=None; self.frames=0; self.results.put(('delay',(lag,q)))
                                 else: self._track_candidate=lag
                             except ValueError as ex:
+                                self.command_errors+=1
+                                log.info('Audio command rejected: track (%s)',type(ex).__name__)
                                 self._track_candidate=None; self.results.put(('track_status',str(ex)))
-                    except Exception as e: self.results.put(('error',e if isinstance(e,AppError) else AppError('OPERATION_FAILED',str(e))))
+                    except sd.PortAudioError as exc:
+                        self._request_fault(StopReason.DEVICE_ERROR,exc)
+                        return
+                    except Exception as e:
+                        self.command_errors+=1
+                        log.warning('Audio command failed: %s',type(e).__name__)
+                        self.results.put(('error',AppError(getattr(e,'code','OPERATION_FAILED'))))
             except queue.Empty: pass
             try: epoch,data=self.blocks.get_nowait(scratch)
             except queue.Empty:
-                if self.stream is not None and time.monotonic() - self.last_audio_block > 5:
-                    self.latest = None
-                    self.frames = 0
-                    self.stream_error = ('Audio stream stopped receiving samples. '
-                                         'Check the interface, refresh devices, then press Run again.')
-                    self.stop_event.set()
+                if self.stream is not None and time.monotonic() - self.last_audio_block > STALL_SECONDS:
+                    self._request_fault(StopReason.DEVICE_STALL)
+                    return
                 else:
                     self.stop_event.wait(.002)
                 continue
-            if epoch!=seen:
-                seen=epoch; self.dsp.clear(); self.latest=None; self.frames=0; self.rms_meter.clear()
-                self._track_candidate=None
-            if epoch!=self.input_epoch:
+            if epoch!=self._input_epoch:
                 # Discard only obsolete blocks, preserve the next continuous segment.
                 self.latest=None; self.frames=0; continue
-            self.levels=self.rms_meter.update(data)
-            # Instantaneous maximum is used only for clipping protection.
-            self.clipping=bool(np.max(np.abs(data))>=.999)
-            if self.clipping:
-                self.latest=None; self.frames=0; self.dsp.clear(); continue
             try:
+                if epoch!=seen:
+                    self.dsp.clear(); self.rms_meter.clear(); self.latest=None; self.frames=0
+                    self._track_candidate=None; seen=epoch
+                audio_block(data)
+                self.levels=self.rms_meter.update(data)
+                # Instantaneous maximum is used only for clipping protection.
+                self.clipping=bool(np.max(np.abs(data))>=.999)
+                if self.clipping:
+                    self.latest=None; self.frames=0; self.dsp.clear()
+                    self._consecutive_dsp_errors=0
+                    continue
                 t=self.dsp.push(data)
+                self._consecutive_dsp_errors=0
                 if t is not None:
-                    self.latest=t if epoch==self.input_epoch else None
-                    self.frames=self.dsp.frames if epoch==self.input_epoch else 0
-                    self.latest_epoch=epoch
-            except Exception as e: self.stream_error=f'DSP processing error: {e}'; self.results.put(('error',str(e))); self.stop_event.set()
+                    self.latest=t if epoch==self._input_epoch else None
+                    self.frames=self.dsp.frames if epoch==self._input_epoch else 0
+                    self.latest_epoch=epoch+self._dsp_epoch
+            except sd.PortAudioError as exc:
+                self._request_fault(StopReason.DEVICE_ERROR,exc)
+            except Exception as exc:
+                seen=None
+                self._measurement_error('block',exc)
+
+    def _measurement_error(self,kind,exc=None,count=1):
+        self.dsp_errors+=count
+        self._consecutive_dsp_errors+=count
+        self._dsp_epoch+=1
+        self.latest=None; self.frames=0; self.clipping=False
+        self.levels=(-120.,-120.)
+        stack=_stack_signature(traceback.extract_tb(exc.__traceback__)) if exc is not None else ''
+        log.warning('Audio measurement dropped: %s type=%s count=%s consecutive=%s stack=%s',
+                    kind,type(exc).__name__ if exc is not None else '-',count,self._consecutive_dsp_errors,stack)
+        if self._consecutive_dsp_errors>=DSP_ERROR_LIMIT:
+            self._request_fault(StopReason.DSP_ERROR_LIMIT,exc)
+
     def _worker_guard(self):
-        try: self._work()
-        except Exception:
-            self.failure_code='THREAD_FAILURE'; self.stream_error='Audio worker failed'; self.noise_gain=0.
-            self.latest=None; self.frames=0; self.stop_event.set()
-            raise  # threading.excepthook writes the redacted diagnostic.
+        while not self._shutdown_requested and self._pending_fault is None:
+            try:
+                self._work()
+                break
+            except sd.PortAudioError as exc:
+                self._request_fault(StopReason.DEVICE_ERROR,exc)
+            except Exception as exc:
+                self._measurement_error('worker',exc)
+                self.stop_event.wait(.002)
+        if self._pending_fault is not None:
+            self._begin_shutdown()
+
     def coherent_snapshot(self):
         # Never expose a pre-gap FFT as a current measurement.
         epoch=self.input_epoch; trace=self.latest
-        if self.latest_epoch!=epoch or self.frames<4 or self.clipping or self.stop_event.is_set(): return None
+        if self.latest_epoch!=epoch or self.frames<4 or self.clipping or self._shutdown_requested or self._pending_fault is not None: return None
         return trace if epoch==self.input_epoch else None
 
-    def stop(self):
+    def _begin_shutdown(self):
         with self._state_lock:
-            if self._state=='closed': return
-            if self._state=='fault': raise RuntimeError('Previous audio shutdown failed; restart app after checking driver')
-            self._state='stopping'; self.noise_gain=0.; self.stop_event.set()
-            error=None
-            if self.stream is not None:
-                stream=self.stream; self.stream=None
-                try: stream.abort()
-                except Exception as e: error=e
-                try: stream.close()
-                except Exception as e: error=error or e
-            for th in (self.demo_thread,self.thread):
-                if th and th.ident is not None:
-                    th.join(timeout=3)
-                    if th.is_alive(): error=error or RuntimeError('Audio worker did not stop')
-            self._state='fault' if error else 'closed'
-            if error: raise RuntimeError(f'Audio shutdown failed: {error}')
+            if self._state in ('closed','fault','stopping'): return
+            reason,tb=self._pending_fault or (StopReason.USER_STOP,None)
+            self.stop_reason=reason
+            if reason in (StopReason.DEVICE_ERROR,StopReason.CALLBACK_ABORT,StopReason.DEVICE_STALL):
+                self.failure_code='DEVICE_LOST'
+                self.stream_error=('Audio stream stopped receiving samples'
+                                   if reason==StopReason.DEVICE_STALL else 'Audio device interrupted')
+            elif reason==StopReason.DSP_ERROR_LIMIT:
+                self.failure_code='DSP_STOPPED'
+                self.stream_error='Consecutive measurement errors'
+            stack=_stack_signature(traceback.extract_tb(tb) if tb else traceback.extract_stack()[:-1])
+            self._pending_fault=None
+            self._state='stopping'
+            self._shutdown_requested=True
+            player=self._player
+            audible=bool(player is not None and (self.noise_gain or player.gain or self._rendering))
+            self.noise_gain=0.
+            threading.Thread(target=self._shutdown,args=(audible,stack),
+                             name='audio-shutdown',daemon=True).start()
+
+    def _shutdown_error(self,stage,kind):
+        self.shutdown_errors+=1
+        log.error('Audio shutdown failed: phase=%s type=%s reason=%s diagnostics=%s',
+                  stage,kind,self.stop_reason,self.diagnostics())
+
+    def _native_step(self,stage,method):
+        self._shutdown_phase=stage
+        began=perf_counter()
+        try:
+            # sounddevice defaults to ignoring native shutdown errors.
+            method(ignore_errors=False)
+        except Exception as exc:
+            self._shutdown_error(stage,type(exc).__name__)
+            return False
+        elapsed=perf_counter()-began
+        log.info('Audio shutdown: %s finished in %.1f ms',stage,elapsed*1000)
+        if stage=='stop' and elapsed>=NATIVE_STOP_WAIT_SECONDS:
+            self._shutdown_error(stage,'TimeoutError')
+            return False
+        return True
+
+    def _shutdown(self,audible,stack):
+        self._shutdown_phase='fade'
+        if audible:
+            deadline=perf_counter()+FADE_WAIT_SECONDS
+            while not self._fade_done and perf_counter()<deadline:
+                self.stop_event.wait(.002)
+        log.info('Audio shutdown: fade=%s', 'not_needed' if not audible else
+                 'complete' if self._fade_done else 'callback_timeout')
+        log.info('Audio stop_event: reason=%s diagnostics=%s stack=%s',
+                 self.stop_reason,self.diagnostics(),stack)
+        self.stop_event.set()
+        stream=self.stream
+        if stream is not None:
+            # Never call abort or close concurrently with another native call
+            # on the same stream, even when the caller has timed out waiting.
+            if not self._native_step('stop',stream.stop):
+                self._native_step('abort',stream.abort)
+            self._native_step('close',stream.close)
+            self.stream=None
+        for worker in (self.demo_thread,self.thread):
+            if worker and worker.ident is not None:
+                worker.join(timeout=3)
+                if worker.is_alive(): self._shutdown_error('join','TimeoutError')
+        with self._state_lock:
+            self._state='fault' if self.shutdown_errors or self._shutdown_timed_out else 'closed'
+            self._shutdown_phase='done'
+            self.shutdown_finished.set()
+
+    def stop(self):
+        if self.shutdown_finished.is_set(): return
+        self._begin_shutdown()
+        if not self.shutdown_finished.wait(FADE_WAIT_SECONDS+NATIVE_STOP_WAIT_SECONDS):
+            if not self._shutdown_timed_out:
+                self._shutdown_timed_out=True
+                self._shutdown_error(self._shutdown_phase,'TimeoutError')
+            raise AppError('AUDIO_STOP_PENDING')
+        if self.shutdown_errors:
+            raise AppError('AUDIO_STOP')

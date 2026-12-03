@@ -1,5 +1,27 @@
 # Lịch sử thay đổi
 
+## v0.8.4 — bản QA, chưa phát hành
+
+- Khôi phục Phase 1/6 octave và nhịp vẽ 16 ms của bản cũ. Khi có underrun, nhịp vẽ giảm còn 34 ms.
+- Min. coherence và Clarity mặc định 0%. Đồ thị dùng coherence thô khi có để giảm bật tắt nét ở dải yếu. Capture và EQ tiếp tục kiểm tra chất lượng đo bằng coherence hiệu chỉnh.
+
+## v0.8.3 — bản QA, chưa phát hành
+
+- Khóa dải tần hiển thị ở 20 Hz–20 kHz với trục log. Lăn chuột lên để phóng to, bấm Reset zoom để về toàn dải.
+- Phase, Magnitude và Coherence phóng to đồng bộ. Khóa vách ngăn và thao tác kéo đồ thị.
+
+## v0.8.2 — bản QA, chưa phát hành
+
+- Mặc định Min. coherence và Clarity là 0%. Hiển thị các điểm đo hữu hạn có coherence dương.
+- Phase dùng 1/24 octave mặc định. Làm mượt theo octave giữ độ dốc pha do delay và giảm mất nét ở các dải còn đủ coherence.
+- Gom cập nhật và nội suy đồ thị live vào một bộ hẹn giờ. Stable display giảm nhấp nháy khi coherence dao động quanh ngưỡng.
+
+## v0.8.1 — bản QA, chưa phát hành
+
+- Giữ biên độ và pha hữu hạn của bin có đủ công suất REF/MIC. Min. coherence đặt đường đậm, Clarity mở đường mờ. EQ, Align, Advisor, Impulse và Capture giữ bộ lọc tin cậy riêng.
+- Lỗi xử lý từng khối đo không cắt pink noise. Dừng theo ramp 30 ms và gọi stop trước khi cần abort. Báo cáo hỗ trợ ghi mã dừng và bộ đếm.
+- Giảm tải đồ thị live khi generator đang phát. Cooldown vẫn là 3 giây và lỗi đóng liên tiếp mới khóa Run.
+
 ## v0.8.0 — bản QA, chưa phát hành
 
 - Nhãn Safe Audio trên thanh công cụ. Menu Trợ giúp mở trang phát hành và cho xem trước báo cáo hỗ trợ trước khi lưu cục bộ.

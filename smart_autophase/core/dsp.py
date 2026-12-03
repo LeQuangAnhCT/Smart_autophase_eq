@@ -6,6 +6,7 @@ from scipy.ndimage import median_filter
 from smart_autophase.core.errors import AppError
 from smart_autophase.core.validation import acquisition, analysis_range, audio_block, sample_rate
 from smart_autophase.core.spectral_statistics import SpectralWeights, corrected_coherence
+from smart_autophase.core.measurement_quality import analysis_bins
 
 @dataclass
 class Trace:
@@ -149,7 +150,7 @@ class Analyzer:
         coh=corrected_coherence(raw,n_eff)
         coh[~valid]=0
         snr=coh/np.maximum(1-coh,1e-12)
-        valid=valid&(snr>=2)  # >=3.01 dB coherent-to-incoherent power per bin.
+        # Keep numeric estimates for display. Analysis applies its own confidence mask.
         if self.frames<4: coh[:]=0
         mag=20*np.log10(np.maximum(np.abs(H),1e-9)); mag[~valid]=np.nan
         phase=np.angle(H,deg=True); phase[~valid]=np.nan
@@ -272,11 +273,11 @@ def propose_eq(t,lo=80,hi=12000,target=0,max_filters=5,min_coh=.8):
     if not isinstance(max_filters,int) or not 0<=max_filters<=32 or not np.isfinite(min_coh) or not 0<=min_coh<=1: raise AppError('INVALID_INPUT', 'Invalid EQ bounds')
     if not t.source_known: raise AppError('CSV_PROVENANCE')
     if not 20<=lo<hi: raise ValueError('Invalid frequency range')
-    f=np.geomspace(lo,hi,300); source=(t.f>0)&np.isfinite(t.mag)
+    f=np.geomspace(lo,hi,300); support=analysis_bins(t); source=(t.f>0)&support
     if source.sum()<10: raise ValueError('No valid trace')
     mag=np.interp(np.log(f),np.log(t.f[source]),t.mag[source]); coh=np.interp(f,t.f,t.coh)
     valid=(coh>=min_coh)&(f>=max(t.f[source].min(),2*t.fs/(2*(len(t.f)-1))))&(f<=t.f[source].max())
-    valid&=np.interp(f,t.f,np.isfinite(t.mag).astype(float))>=.999
+    valid&=np.interp(f,t.f,support.astype(float))>=.999
     # Remove narrow cancellations from the fitting objective, not from raw data.
     valid&=~narrow_dips(f,mag)
     if valid.sum()<30: raise ValueError('Not enough coherent data (>=80%)')
@@ -309,8 +310,9 @@ def average_positions(traces,name='Position average',min_coh=.8):
             raise AppError('INVALID_INPUT','Positions must share speaker role, FFT grid, calibration and source type')
     magnitudes=np.stack([trace.mag for trace in traces])
     coherence=np.stack([trace.coh for trace in traces])
-    reliable=np.all(np.isfinite(magnitudes)&(coherence>=min_coh),axis=0)
-    weights=np.where(np.isfinite(magnitudes),coherence**2,0)
+    usable=np.stack([analysis_bins(trace,min_coherence=min_coh) for trace in traces])
+    reliable=np.all(usable,axis=0)
+    weights=np.where(usable,coherence**2,0)
     power=10**(np.clip(np.nan_to_num(magnitudes,nan=-300),-300,300)/10)
     mean=np.sum(weights*power,axis=0)/np.maximum(np.sum(weights,axis=0),1e-30)
     out=first.clone(name,first.color)
@@ -328,16 +330,14 @@ def align_pair(a,b,lo,hi,max_ms=30):
     if not 20<=lo<hi<=min(a.fs,b.fs)*.45: raise ValueError('Invalid crossover range')
     f=np.geomspace(lo,hi,180)
     def restore(t):
-        valid=np.isfinite(t.mag)&np.isfinite(t.phase)&(t.f>0)
+        valid=analysis_bins(t,phase=True)&(t.f>0)
         if valid.sum()<10: raise ValueError('Invalid phase data')
         if f[0]<2*t.fs/(2*(len(t.f)-1)) or f[0]<t.f[valid].min() or f[-1]>t.f[valid].max(): raise ValueError('Insufficient frequency resolution')
-        h=10**(t.mag[valid]/20)*np.exp(1j*np.deg2rad(t.phase[valid]))
-        # Restore original reference timing before comparing independently compensated captures.
-        h*=np.exp(-2j*np.pi*t.f[valid]*t.delay_samples/t.fs)
         # Interpolate compensated phase first to avoid phase-wrap interpolation at long delays.
         phase=np.unwrap(np.deg2rad(t.phase[valid])); ph=np.interp(f,t.f[valid],phase)-2*np.pi*f*t.delay_samples/t.fs
-        return 10**(np.interp(f,t.f[valid],t.mag[valid])/20)*np.exp(1j*ph),np.interp(f,t.f,t.coh)
-    x,cx=restore(a); y,cy=restore(b); valid=(cx>=.8)&(cy>=.8)
+        supported=(np.interp(f,t.f,valid.astype(float))>=.999)&(np.interp(f,t.f,t.coh)>=.8)
+        return 10**(np.interp(f,t.f[valid],t.mag[valid])/20)*np.exp(1j*ph),supported
+    x,vx=restore(a); y,vy=restore(b); valid=vx&vy
     if valid.sum()<50: raise ValueError('Not enough coherent crossover data')
     x,y,f=x[valid],y[valid],f[valid]
     norm=np.maximum((abs(x)+abs(y))**2,1e-20)

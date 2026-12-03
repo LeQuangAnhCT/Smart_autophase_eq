@@ -2,6 +2,7 @@
 import numpy as np
 from smart_autophase.core.dsp import Analyzer, estimate_delay
 from smart_autophase.core.errors import AppError
+from smart_autophase.core.measurement_quality import analysis_bins
 
 
 def loopback_report(reference,microphone,fs,driver_latency=None):
@@ -15,7 +16,7 @@ def loopback_report(reference,microphone,fs,driver_latency=None):
     n=min(8192,2**int(np.floor(np.log2(fs/8))))
     analyzer=Analyzer(fs,n);analyzer.set_delay(lag)
     trace=analyzer.push(np.column_stack((reference,microphone)))
-    valid=(trace.f>=100)&(trace.f<=min(5000,fs*.4))&(trace.coh>=.9)&np.isfinite(trace.mag)
+    valid=(trace.f>=100)&(trace.f<=min(5000,fs*.4))&analysis_bins(trace,min_coherence=.9)
     if np.count_nonzero(valid)<16:raise AppError('LOOPBACK_UNRELIABLE','Insufficient reliable loopback bins')
     latency=input_latency=output_latency=None
     if driver_latency is not None:
@@ -36,7 +37,7 @@ def impulse_preview(trace):
     n=2*(len(f)-1)
     if not np.allclose(f,np.fft.rfftfreq(n,1/trace.fs),rtol=1e-5,atol=1e-5):
         return np.array([]),np.array([])
-    valid=(f>=20)&(f<=min(20000,trace.fs*.45))&np.isfinite(trace.mag)&np.isfinite(trace.phase)&(trace.coh>=.6)
+    valid=(f>=20)&(f<=min(20000,trace.fs*.45))&analysis_bins(trace,phase=True,min_coherence=.6)
     if valid.sum()<max(16,.10*np.count_nonzero((f>=20)&(f<=min(20000,trace.fs*.45)))):
         return np.array([]),np.array([])
     h=np.zeros(len(f),complex)

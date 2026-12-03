@@ -134,6 +134,149 @@ class WindowStabilityTests(unittest.TestCase):
         finally:
             self.close_window(w)
 
+    def test_live_display_uses_raw_coherence_after_warmup(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from smart_autophase.core.dsp import Trace
+        from smart_autophase.core.measurement_quality import analysis_bins
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            f = np.fft.rfftfreq(32768, 1 / 48000)
+            zeros = np.zeros_like(f)
+            missing = (f >= 2100) & (f <= 2900)
+            raw = np.where(missing, 0., .08)
+            t = Trace(f, zeros, zeros, zeros, zeros, 48000, 0, coh_raw=raw, snr_db=zeros-60)
+            w.live = t
+            engine = SimpleNamespace(frames=3, input_epoch=0)
+            with patch.object(w, 'engine', engine):
+                w.redraw()
+                _, mag = w.curves['live', 'mag'].getOriginalDataset()
+                self.assertTrue(np.isnan(mag).all())
+                engine.frames = 12
+                w.redraw()
+            for kind in ('mag', 'phase'):
+                plotted_f, values = w.curves['live', kind].getOriginalDataset()
+                weak = (plotted_f >= 1000) & (plotted_f <= 1800)
+                gap = (plotted_f >= 2200) & (plotted_f <= 2800)
+                self.assertTrue(np.isfinite(values[weak]).all())
+                self.assertTrue(np.isnan(values[gap]).all())
+            grid, displayed = w.coh_overlay.getOriginalDataset()
+            self.assertAlmostEqual(np.interp(np.log10(1500), grid, displayed), 8.)
+            self.assertFalse(analysis_bins(t).any())
+        finally:
+            self.close_window(w)
+
+    def test_generator_animates_at_old_cadence_with_underrun_backoff(self):
+        from types import SimpleNamespace
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            engine = SimpleNamespace(noise_gain=.2, output_gaps=0, input_epoch=0, latest_epoch=0, latest=None)
+            w.audio_state = 'starting'
+            w.audio_state = 'running'
+            with patch.object(w, 'engine', engine):
+                intervals = []
+                for now, gaps in ((1., 0), (2., 1), (6.99, 1), (7.01, 1)):
+                    engine.output_gaps = gaps
+                    with patch('smart_autophase.ui.window.time', SimpleNamespace(monotonic=lambda: now)):
+                        w.render_live_frame()
+                    intervals.append(w.render_timer.interval())
+                self.assertEqual(intervals, [16, 34, 34, 16])
+        finally:
+            w.audio_state = 'stopping'
+            w.audio_state = 'idle'
+            self.close_window(w)
+
+    def test_frequency_view_only_zooms_in_and_keeps_layout_locked(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QSplitter
+        from smart_autophase.ui.window import FREQUENCY_VIEW, TF_PLOTS
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            w.show()
+            self.app.processEvents()
+            for splitter in w.findChildren(QSplitter):
+                for i in range(1, splitter.count()):
+                    self.assertFalse(splitter.handle(i).isEnabled())
+            sizes = w.graph_split.sizes()
+            views = [w.plots[k].getViewBox() for k in TF_PLOTS] + [w.coh_view]
+
+            def scroll(plot, delta):
+                viewport = plot.viewport()
+                point = plot.mapFromScene(plot.getViewBox().sceneBoundingRect().center())
+                event = QWheelEvent(QPointF(point), QPointF(viewport.mapToGlobal(point)),
+                                    QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                                    Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+                self.app.sendEvent(viewport, event)
+
+            for view in views:
+                self.assertEqual(view.viewRange()[0], list(FREQUENCY_VIEW))
+            for kind in ('phase', 'mag'):
+                before = views[0].viewRange()[0]
+                scroll(w.plots[kind], 120)
+                zoomed = views[0].viewRange()[0]
+                self.assertGreater(zoomed[0], before[0])
+                self.assertLess(zoomed[1], before[1])
+                scroll(w.plots[kind], -120)
+                for view in views:
+                    self.assertEqual(view.viewRange()[0], zoomed)
+
+            phase = w.plots['phase']
+            viewport = phase.viewport()
+            point = phase.mapFromScene(phase.getViewBox().sceneBoundingRect().center())
+            QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=point)
+            QTest.mouseMove(viewport, point + QPoint(80, 10))
+            QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=point + QPoint(80, 10))
+            self.assertEqual(views[0].viewRange()[0], zoomed)
+            self.assertEqual(w.graph_split.sizes(), sizes)
+            phase.setXRange(-10, 10, padding=0)
+            for view in views:
+                low, high = view.viewRange()[0]
+                self.assertAlmostEqual(low, FREQUENCY_VIEW[0])
+                self.assertAlmostEqual(high, FREQUENCY_VIEW[1])
+            scroll(phase, 120)
+            w.reset_zoom()
+            for view in views:
+                self.assertEqual(view.viewRange()[0], list(FREQUENCY_VIEW))
+        finally:
+            self.close_window(w)
+
+    def test_live_coherence_jitter_keeps_trusted_line_without_filling_missing_bins(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from smart_autophase.core.dsp import Trace
+        with patch.object(Window, 'refresh'):
+            w = Window()
+        try:
+            w.start(True)
+            w.smoothing['mag'].setCurrentIndex(w.smoothing['mag'].findData(0))
+            w.plot_coherence.setValue(60)
+            w.clarity.setValue(100)
+            fs, n = w.engine.fs, w.engine.dsp.n
+            f = np.fft.rfftfreq(n, 1 / fs)
+            zeros = np.zeros_like(f)
+            band = (f >= 2000) & (f <= 3000)
+            for now, coherence in ((1., .64), (1.25, .58), (1.5, 0.)):
+                confidence = np.where(band, coherence, .8)
+                w.live = Trace(f, zeros, zeros, confidence, zeros, fs, 0)
+                with patch('smart_autophase.ui.window.time', SimpleNamespace(monotonic=lambda: now)):
+                    w.redraw(live_only=True)
+                key = ('live', 'mag')
+                entry = w.render_transition.entries[key]
+                values = w.render_transition.value(entry, now + 2.)
+                in_band = (entry[1] >= 2000) & (entry[1] <= 3000)
+                self.assertTrue(in_band.any())
+                self.assertEqual(np.isfinite(values[in_band]).all(), coherence > 0)
+                if coherence == 0:
+                    dim = w.render_transition.entries[('live', 'mag', 'dim')]
+                    self.assertTrue(np.isnan(w.render_transition.value(dim, now + 2.)[in_band]).all())
+        finally:
+            self.close_window(w)
+
     def test_coherence_overlay_keeps_narrow_dip_and_cursor_reads_drawn_value(self):
         import numpy as np
         from PySide6.QtCore import QPointF
@@ -216,6 +359,10 @@ class WindowStabilityTests(unittest.TestCase):
         with patch.object(Window,'refresh'):
             w=Window()
         try:
+            self.assertEqual(w.plot_coherence.value(), 0)
+            self.assertEqual(w.clarity.value(), 0)
+            self.assertEqual(w.clarity_label.text(), '0%')
+            self.assertEqual(w.smoothing['phase'].currentData(), 6)
             f=np.array([50.,100.,200.,400.,800.])
             y=np.array([1.,2.,3.,4.,5.]); c=np.array([.9,.3,.3,.9,0.])
             t=Trace(f,y.copy(),y.copy(),c,np.zeros(5),48000,0)
@@ -223,6 +370,10 @@ class WindowStabilityTests(unittest.TestCase):
             for k in ('phase','mag'): w.smoothing[k].setCurrentIndex(0)
             w.clarity.setValue(0)
             self.assertNotIn(('t0','phase','dim'),w.curves)
+            _, bright = w.curves[('t0', 'mag')].getOriginalDataset()
+            self.assertEqual(bright[1], 2.)
+            self.assertTrue(np.isnan(bright[-1]))
+            w.plot_coherence.setValue(60)
             w.clarity.setValue(100)
             self.assertEqual(w.clarity_label.text(),'100%')
             for k in ('phase','mag'):
@@ -230,5 +381,4 @@ class WindowStabilityTests(unittest.TestCase):
                 self.assertEqual(dim[1],2.)
                 self.assertTrue(np.isnan(dim[-1]))
             np.testing.assert_array_equal(t.phase,y)
-            self.assertEqual(w.plot_coherence.value(),60)
         finally:self.close_window(w)

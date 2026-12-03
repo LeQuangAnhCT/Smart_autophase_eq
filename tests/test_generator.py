@@ -2,9 +2,27 @@ import unittest
 from unittest.mock import patch, MagicMock
 import numpy as np
 from smart_autophase.audio import AudioEngine
+from smart_autophase.audio.playback import PinkPlayback
 from smart_autophase.core.dsp import Analyzer
 
 class GeneratorTests(unittest.TestCase):
+    def test_ramp_reuses_numeric_buffers_for_variable_blocks(self):
+        playback=PinkPlayback(np.ones(2048,np.float32),48000,2,1,0)
+        ids=(id(playback.waveform),id(playback.indices),id(playback.ramp))
+        output=np.empty((4097,2),np.float32)
+        forbid=AssertionError('Rendering allocated a new audio payload array')
+        with (
+            patch.object(np,'empty',side_effect=forbid),
+            patch.object(np,'empty_like',side_effect=forbid),
+            patch.object(np,'zeros',side_effect=forbid),
+            patch.object(np,'linspace',side_effect=forbid),
+        ):
+            for size,target in ((128,1.),(997,1.),(4097,1.),(255,0.),(2049,0.)):
+                playback.render(output[:size],size,target)
+                self.assertLessEqual(float(np.max(abs(output[:size]))),.316228)
+                np.testing.assert_array_equal(output[:size,0],output[:size,1])
+        self.assertEqual(ids,(id(playback.waveform),id(playback.indices),id(playback.ramp)))
+        self.assertEqual(playback.gain,0)
     def test_wasapi_distinct_endpoints_and_muted_start(self):
         e=AudioEngine(48000,4096); stream=MagicMock(samplerate=48000)
         devices={2:dict(hostapi=0,max_input_channels=4,max_output_channels=0),5:dict(hostapi=0,max_input_channels=0,max_output_channels=2)}

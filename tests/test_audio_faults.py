@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 import time
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -22,18 +23,78 @@ class FakeStream:
         self.latency = settings['latency']
         self.closed = False
         self.aborted = False
+        self.events = []
 
     def start(self):
-        pass
+        self.events.append('start')
 
-    def abort(self):
+    def stop(self, ignore_errors=True):
+        self.events.append('stop')
+
+    def abort(self, ignore_errors=True):
         self.aborted = True
+        self.events.append('abort')
 
-    def close(self):
+    def close(self, ignore_errors=True):
         self.closed = True
+        self.events.append('close')
 
 
 class AudioFaultTests(unittest.TestCase):
+    def test_validation_failure_preserves_playback_and_good_blocks_recover(self):
+        engine, stream = self.open_engine(duplex=True)
+        engine.noise_gain = .1
+        rng = np.random.default_rng(13)
+        good = rng.normal(0, .02, 1024).astype(np.float32)
+        good = np.column_stack((good, good))
+        output = np.empty_like(good)
+        bad = good.copy()
+        bad[0, 1] = np.nan
+        stream.callback(bad, output, len(bad), None, False)
+        self.wait_for(lambda: getattr(engine, 'dsp_errors', 0) == 1 or engine.stop_event.is_set())
+        self.assertFalse(engine.stop_event.is_set())
+        self.assertIsNone(engine.coherent_snapshot())
+        for _ in range(20):
+            stream.callback(good, output, len(good), None, False)
+        self.assertGreater(float(np.max(np.abs(output[:, 1]))), .001)
+        self.wait_for(lambda: engine.coherent_snapshot() is not None)
+        self.assertEqual(engine.dsp_errors, 1)
+
+    def test_consecutive_dsp_failures_request_classified_shutdown(self):
+        with patch('smart_autophase.audio.engine.DSP_ERROR_LIMIT', 3, create=True):
+            engine, stream = self.open_engine()
+            bad = np.full((128, 2), np.nan, np.float32)
+            for limit in (1, 2, 3):
+                stream.callback(bad, 128, None, False)
+                self.wait_for(lambda: getattr(engine, 'dsp_errors', 0) >= limit or engine.stop_event.is_set())
+                if limit < 3:
+                    self.assertFalse(engine.stop_event.is_set())
+            self.assertTrue(engine.stop_event.wait(2))
+            self.assertEqual(engine.dsp_errors, 3)
+            self.assertEqual(engine.stop_reason, 'dsp_error_limit')
+
+    def test_fade_is_sample_continuous_and_completes_before_native_stop(self):
+        with patch('smart_autophase.audio.engine.pink_noise', return_value=np.ones(4096, np.float32)):
+            engine, stream = self.open_engine(duplex=True)
+        engine.noise_gain = .316
+        data = np.zeros((2048, 2), np.float32)
+        output = np.empty_like(data)
+        stream.callback(data, output, len(data), None, False)
+        values = [float(output[-1, 1])]
+        stopper = threading.Thread(target=engine.stop)
+        stopper.start()
+        self.wait_for(lambda: engine.noise_gain == 0.)
+        for size in (137, 251, 512, 701):
+            stream.callback(data[:size], output[:size], size, None, False)
+            values.extend(output[:size, 1].tolist())
+        stopper.join(3)
+        self.assertFalse(stopper.is_alive())
+        self.assertLess(float(np.max(np.abs(np.diff(values)))), .001)
+        self.assertEqual(values[-1], 0.)
+        self.assertEqual(stream.events, ['start', 'stop', 'close'])
+        engine.stop()
+        self.assertEqual(stream.events, ['start', 'stop', 'close'])
+
     def test_actual_stream_rate_mismatch_is_closed_and_reported(self):
         from smart_autophase.core.errors import AppError
         stream=FakeStream(callback=lambda *args:None,samplerate=44100,latency=.1)
@@ -45,18 +106,13 @@ class AudioFaultTests(unittest.TestCase):
         self.assertTrue(stream.closed)
         self.assertEqual(engine._state,'closed')
 
-    def test_unexpected_worker_failure_sets_safe_state_before_thread_hook(self):
-        with patch('threading.excepthook') as hook:
-            engine,stream=self.open_engine()
-            engine.noise_gain=.1
-            with patch.object(engine.rms_meter,'update',side_effect=OSError('RMS worker failure')):
-                stream.callback(np.zeros((128,2),np.float32),128,None,False)
-                self.assertTrue(engine.stop_event.wait(3))
-                engine.thread.join(3)
-            self.assertFalse(engine.thread.is_alive())
-            hook.assert_called_once()
-        self.assertEqual(engine.failure_code,'THREAD_FAILURE')
-        self.assertEqual(engine.noise_gain,0)
+    def test_unexpected_rms_error_is_a_recoverable_measurement_failure(self):
+        engine,stream=self.open_engine()
+        with patch.object(engine.rms_meter,'update',side_effect=OSError('RMS worker failure')):
+            stream.callback(np.zeros((128,2),np.float32),128,None,False)
+            self.wait_for(lambda: engine.dsp_errors == 1)
+        self.assertTrue(engine.thread.is_alive())
+        self.assertIsNone(engine.failure_code)
         self.assertIsNone(engine.coherent_snapshot())
 
     def setUp(self):
@@ -130,6 +186,7 @@ class AudioFaultTests(unittest.TestCase):
             clock.now = 6.
             self.assertTrue(engine.stop_event.wait(3), 'No-samples watchdog did not fire')
         self.assertIn('stopped receiving samples', engine.stream_error)
+        self.assertEqual(engine.stop_reason, 'device_stall')
         self.assertIsNone(engine.coherent_snapshot())
         engine.stop()
         self.assertTrue(stream.closed)
@@ -174,18 +231,90 @@ class AudioFaultTests(unittest.TestCase):
         self.assertEqual((engine.output_gaps, engine.input_gaps, engine.input_epoch), (1, 0, 0))
         self.assertTrue(np.all(output == 0))
 
-    def test_callback_failure_mutes_output_and_aborts(self):
-        engine, stream = self.open_engine(duplex=True)
+    def test_callback_input_loss_fades_while_output_is_still_writable(self):
+        with patch('smart_autophase.audio.engine.pink_noise', return_value=np.ones(4096,np.float32)):
+            engine, stream = self.open_engine(duplex=True)
         engine.noise_gain = .1
-        output = np.full((128, 2), np.nan, np.float32)
-        # Simulates an inaccessible driver input buffer, at the callback boundary.
+        output = np.empty((2048, 2), np.float32)
+        data = np.zeros_like(output)
         with patch.object(engine.blocks,'write',side_effect=OSError('input buffer removed')):
-            with self.assertRaises(sd.CallbackAbort):
-                stream.callback(np.zeros_like(output), output, 128, None, False)
-        self.assertTrue(engine.stop_event.is_set())
+            stream.callback(data, output, len(data), None, False)
+        first = output[-1, 1]
+        self.assertGreater(first,0)
+        self.assertFalse(engine.stop_event.is_set())
+        stream.callback(data, output, len(data), None, False)
+        self.assertLess(abs(output[0,1]-first),.001)
+        self.assertTrue(engine.stop_event.wait(3))
         self.assertEqual(engine.noise_gain, 0)
-        self.assertIn('input buffer removed', engine.callback_fault)
-        self.assertTrue(np.all(output == 0))
+        self.assertEqual(engine.stop_reason,'callback_abort')
+        self.assertEqual(engine.callback_fault,'OSError')
+        self.assertEqual(output[-1,1],0)
+
+    def test_unwritable_output_aborts_and_reports_device_fault(self):
+        engine,stream=self.open_engine(duplex=True)
+        output=np.zeros((128,2),np.float32)
+        output.setflags(write=False)
+        with self.assertRaises(sd.CallbackAbort):
+            stream.callback(np.zeros_like(output),output,len(output),None,False)
+        self.assertTrue(engine.stop_event.wait(3))
+        self.assertEqual(engine.stop_reason,'callback_abort')
+        self.assertGreaterEqual(engine.callback_errors,1)
+
+    def test_native_stop_timeout_does_not_call_abort_concurrently(self):
+        engine,stream=self.open_engine()
+        entered=threading.Event()
+        release=threading.Event()
+        original=stream.stop
+
+        def blocked_stop(ignore_errors=True):
+            original(ignore_errors=ignore_errors)
+            entered.set()
+            release.wait(2)
+
+        with (
+            patch.object(stream,'stop',side_effect=blocked_stop),
+            patch('smart_autophase.audio.engine.NATIVE_STOP_WAIT_SECONDS',.03),
+        ):
+            try:
+                with self.assertRaisesRegex(ValueError,'AUDIO_STOP_PENDING'):
+                    engine.stop()
+                self.assertTrue(entered.is_set())
+                self.assertEqual(stream.events,['start','stop'])
+                self.assertFalse(engine.shutdown_finished.is_set())
+            finally:
+                release.set()
+            self.assertTrue(engine.shutdown_finished.wait(2))
+        self.assertEqual(stream.events,['start','stop','abort','close'])
+        engine.stop()
+
+    def test_driver_gaps_do_not_mute_active_output(self):
+        with patch('smart_autophase.audio.engine.pink_noise',return_value=np.ones(4096,np.float32)):
+            engine,stream=self.open_engine(duplex=True)
+        engine.noise_gain=.1
+        data=np.zeros((2048,2),np.float32)
+        output=np.empty_like(data)
+        stream.callback(data,output,len(data),None,False)
+        stream.callback(data,output,len(data),None,SimpleNamespace(input_overflow=True))
+        np.testing.assert_allclose(output[:,1],.1,atol=1e-6)
+        stream.callback(data,output,len(data),None,SimpleNamespace(output_underflow=True))
+        np.testing.assert_allclose(output[:,1],.1,atol=1e-6)
+        self.assertFalse(engine.stop_event.is_set())
+        self.assertEqual((engine.input_gaps,engine.output_gaps),(1,1))
+
+    def test_shutdown_log_carries_cause_and_counters_without_exception_details(self):
+        with self.assertLogs('smart_autophase.audio.engine','INFO') as logged:
+            engine,stream=self.open_engine()
+            with patch.object(engine.rms_meter,'update',
+                              side_effect=sd.PortAudioError('C:/Users/Private/driver.txt secret=key')):
+                stream.callback(np.zeros((128,2),np.float32),128,None,False)
+                self.assertTrue(engine.shutdown_finished.wait(2))
+        self.assertEqual(engine.stop_reason,'device_error')
+        text='\n'.join(logged.output)
+        for field in ('reason=device_error','stack=','input_gaps','output_gaps',
+                      'queue_gaps','callback_max_ms','callback_slow','queue_depth'):
+            self.assertIn(field,text)
+        self.assertNotIn('Private',text)
+        self.assertNotIn('secret=key',text)
 
     def test_slow_callback_counter_uses_buffer_budget_without_sleep(self):
         clock = SimpleNamespace(now=0.)
@@ -208,7 +337,7 @@ class AudioFaultTests(unittest.TestCase):
             engine, stream = self.open_engine()
             engine.stop()
             engine.stop()
-            self.assertTrue(stream.aborted and stream.closed)
+            self.assertEqual(stream.events,['start','stop','close'])
             self.assertFalse(engine.thread.is_alive())
             with self.assertRaisesRegex(RuntimeError, 'single-use'):
                 engine.start(2)

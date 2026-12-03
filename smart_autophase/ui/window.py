@@ -16,13 +16,14 @@ from smart_autophase.advisor import ai
 from smart_autophase.advisor import analysis as advisor
 from smart_autophase.windows import device_detection
 from smart_autophase.core.diagnostics import impulse_preview
-from smart_autophase.core.display_processing import DisplayAverage, split_confidence, break_phase_wrap, RenderTransition, OctaveGrid, octave_smooth
+from smart_autophase.core.display_processing import DisplayAverage, split_confidence, break_phase_wrap, RenderTransition, LogDisplayGrid, OctaveGrid, octave_smooth
 from smart_autophase.core.spectrum_processing import spectrum_values, spectrum_history_row
 from smart_autophase.ui.ui_theme import style_plot, STYLE as MODERN_STYLE
 from smart_autophase.ui.language_ui import LanguageUI, message_text
 from smart_autophase.ui.notifications import NotificationCenter, install_exception_hooks
 from smart_autophase.core.errors import AppError
 from smart_autophase.core.measurement_state import MeasurementState, Transport
+from smart_autophase.core.measurement_quality import analysis_bins
 from smart_autophase.core.validation import acquisition, analysis_range, trace_data
 from smart_autophase.ui.cross_wizard import CrossWizard
 from smart_autophase.support import render_support_report
@@ -30,6 +31,14 @@ from smart_autophase.version import RELEASE_PAGE, VERSION, safe_audio_requested
 
 COLORS=['#f5c568','#65aaff','#c797fa','#ff8484','#72e1b9','#b6d86f']
 LIVE_TRACE_COLOR = '#64e45e'
+SHUTDOWN_ERROR_LIMIT = 3
+LIVE_RENDER_INTERVAL_MS = 16
+UNDERRUN_RENDER_INTERVAL_MS = 34
+GENERATOR_PLOT_POINTS = 1600
+FREQUENCY_VIEW = (float(np.log10(20)), float(np.log10(20000)))
+TF_PLOTS = ('phase', 'mag', 'coh')
+PLOT_LEVEL_RANGES = {'phase': (-180, 180), 'mag': (-18, 18), 'coh': (0, 100), 'rta': (-120, 0)}
+IMPULSE_VIEW = (-45, 45)
 
 
 class FrequencyCurve(pg.PlotDataItem):
@@ -58,6 +67,24 @@ def frequency_curve(plot, pen, kind):
     return curve
 
 
+class ZoomInViewBox(pg.ViewBox):
+    """Bound the horizontal range and allow only cursor-centered zoom in."""
+
+    def __init__(self, limits):
+        super().__init__(enableMenu=False)
+        self.setLimits(xMin=limits[0], xMax=limits[1])
+        self.setXRange(*limits, padding=0)
+
+    def wheelEvent(self, event, axis=None):
+        if event.delta() > 0 and axis in (None, self.XAxis):
+            super().wheelEvent(event, axis=self.XAxis)
+        else:
+            event.accept()
+
+    def mouseDragEvent(self, event, axis=None):
+        event.accept()
+
+
 class Window(Q.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -68,7 +95,9 @@ class Window(Q.QMainWindow):
         self.setWindowTitle(f'Smart AutoPhase EQ | v{VERSION}')
         self.resize(1500,900); self.setMinimumSize(950,620)
         self.engine=None; self.live=None; self.traces=[]; self.filters=[]; self.preview=None; self.jobs=queue.Queue(); self.busy=False; self.updates=[]; self.last=None
-        self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_plot_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
+        self.audio_state='idle'; self.restart_after=0.; self.audio_fault=False; self.asio_confirmed=False; self.last_cursor_at=0.; self.last_meter_at=0.; self.last_impulse_at=0.; self.last_health_log=0.
+        self.shutdown_failures=0; self.shutdown_pending=None
+        self.last_audio_stop_reason=None; self.last_audio_counters={}
         root=Q.QWidget(); self.setCentralWidget(root)
         outer=Q.QVBoxLayout(root); outer.setContentsMargins(6,6,6,6); outer.setSpacing(4)
         bar=Q.QHBoxLayout(); bar.setSpacing(4); outer.addLayout(bar)
@@ -131,13 +160,13 @@ class Window(Q.QMainWindow):
         self.plot_coherence = Q.QSpinBox()
         self.plot_coherence.setRange(0, 100)
         self.plot_coherence.setSuffix(' %')
-        self.plot_coherence.setValue(60)
+        self.plot_coherence.setToolTip('At 0%, show available bins with positive coherence. The plot uses raw coherence where available. EQ and Capture use measurement quality checks.')
         acquisition.addWidget(self.plot_coherence)
         acquisition.addWidget(Q.QLabel('Clarity'))
-        self.clarity=Q.QSlider(C.Qt.Orientation.Horizontal); self.clarity.setRange(0,100); self.clarity.setValue(75); self.clarity.setMinimumWidth(85); self.clarity.setMaximumWidth(140)
-        self.clarity.setToolTip('0 = trusted bins only; 100 = reveal all finite nonzero-coherence bins as dim traces. Display only; does not change DSP, EQ or captured data.')
+        self.clarity=Q.QSlider(C.Qt.Orientation.Horizontal); self.clarity.setRange(0,100); self.clarity.setMinimumWidth(85); self.clarity.setMaximumWidth(140)
+        self.clarity.setToolTip('Min. coherence sets the bright trace. Clarity reveals finite bins below it as a dim trace. At 100%, all bins with positive coherence can be shown. Display only.')
         acquisition.addWidget(self.clarity)
-        self.clarity_label=Q.QLabel('75%'); self.clarity_label.setMinimumWidth(32); acquisition.addWidget(self.clarity_label)
+        self.clarity_label=Q.QLabel('0%'); self.clarity_label.setMinimumWidth(32); acquisition.addWidget(self.clarity_label)
         self.clarity.valueChanged.connect(lambda v:self.clarity_label.setText(f'{v}%'))
         self.stable_display=Q.QCheckBox('Stable display'); self.stable_display.setChecked(True); self.stable_display.setToolTip('Smooth motion between live FFT updates. Captures and export use measurement data.'); acquisition.addWidget(self.stable_display)
         acquisition.addStretch()
@@ -148,11 +177,11 @@ class Window(Q.QMainWindow):
         self.plot_viewports = {}
         self.hovered_plot = None
         self.cursor_log_frequency = None
-        self.smoothing = {}; self.octave_grids = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
+        self.smoothing = {}; self.octave_grids = {}; self.log_display_grids = {}; self.display_average=DisplayAverage(); self.render_transition=RenderTransition(); self.display_context=None
         frequencies=[31.5,63,125,250,500,1000,2000,4000,8000,16000]
         ticks=[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in frequencies]
         minor=[(float(np.log10(f*2**(j/3))),'') for f in [15.75]+frequencies for j in (1,2) if 20<=f*2**(j/3)<=20000]
-        for k,title,unit,yrange in [('phase','PHASE','Phase (deg)',(-180,180)),('mag','MAGNITUDE','Level (dB)',(-18,18)),('coh','COHERENCE','%',(0,100)),('rta','SPECTRUM / RTA','dBFS RMS',(-120,0))]:
+        for k,title,unit in [('phase','PHASE','Phase (deg)'),('mag','MAGNITUDE','Level (dB)'),('coh','COHERENCE','%'),('rta','SPECTRUM / RTA','dBFS RMS')]:
             pane=Q.QFrame(); pane.setObjectName('plotPanel')
             v=Q.QVBoxLayout(pane); v.setContentsMargins(1,1,1,1); v.setSpacing(0)
             header = Q.QHBoxLayout()
@@ -174,9 +203,9 @@ class Window(Q.QMainWindow):
                 for band in (1,3,6,12,24): self.rta_bands.addItem(f'1/{band} octave RMS' if band>1 else '1 octave RMS',band)
                 self.rta_bands.setCurrentIndex(2); header.addWidget(self.rta_bands)
                 self.button(header,'Spectrograph',self.open_spectrograph)
-            g=pg.PlotWidget(); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
+            g=pg.PlotWidget(viewBox=ZoomInViewBox(FREQUENCY_VIEW),enableMenu=False); g.setBackground('#000000'); g.setLogMode(x=True,y=False)
             g.setLabel('left',unit); g.showGrid(x=True,y=True,alpha=.16)
-            g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
+            g.setYRange(*PLOT_LEVEL_RANGES[k],padding=0)
             axis=g.getAxis('bottom'); axis.enableAutoSIPrefix(False); axis.setTicks([ticks,minor])
             if k=='phase': g.getAxis('left').setTicks([[(v,str(v)) for v in range(-180,181,30)]])
             elif k=='mag': g.getAxis('left').setTicks([[(v,str(v)) for v in range(-60,61,3)]])
@@ -190,10 +219,9 @@ class Window(Q.QMainWindow):
             g.setLabel('bottom','Frequency (Hz)'); g.getAxis('bottom').enableAutoSIPrefix(False)
             self.register_plot_cursor(g, k)
             v.addWidget(g,1); self.graph_split.addWidget(pane); self.plots[k]=g; self.panes[k]=pane
-        self.plots['phase'].setXLink(self.plots['mag']); self.plots['coh'].setXLink(self.plots['mag'])
         impulse_pane=Q.QFrame(); impulse_pane.setObjectName('plotPanel')
         il=Q.QVBoxLayout(impulse_pane); il.setContentsMargins(1,1,1,1); il.setSpacing(0); il.addWidget(self.heading('IMPULSE / BAND-LIMITED TF'))
-        self.impulse=pg.PlotWidget(); self.impulse.setBackground('#121212'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setXRange(-45,45,padding=0); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
+        self.impulse=pg.PlotWidget(viewBox=ZoomInViewBox(IMPULSE_VIEW),enableMenu=False); self.impulse.setBackground('#121212'); self.impulse.setLabel('bottom','Time (ms)'); self.impulse.setLabel('left','Relative (%)'); self.impulse.getAxis('left').setWidth(54); self.impulse.showGrid(x=True,y=True,alpha=.16); self.impulse.getViewBox().disableAutoRange(); self.impulse.setYRange(-100,100,padding=0); self.impulse.getPlotItem().hideButtons(); il.addWidget(self.impulse,1)
         style_plot(self.impulse, 'impulse')
         self.register_plot_cursor(self.impulse, 'impulse')
         self.impulse_curve=self.impulse.plot(pen=pg.mkPen('#77cb6b',width=1),connect='finite'); self.impulse_note=Q.QLabel('No valid transfer function'); il.addWidget(self.impulse_note)
@@ -207,7 +235,7 @@ class Window(Q.QMainWindow):
         self.coh_view = pg.ViewBox(enableMenu=False, enableMouse=False)
         mag.scene().addItem(self.coh_view)
         coherence_axis.linkToView(self.coh_view)
-        self.coh_view.setXLink(mag.vb)
+        self.coh_view.setXRange(*FREQUENCY_VIEW,padding=0)
         # Reserve the upper half for 0–100% independently of the dB zoom.
         self.coh_view.setYRange(-100, 100, padding=0)
         self.coh_view.disableAutoRange()
@@ -216,9 +244,11 @@ class Window(Q.QMainWindow):
         self.coh_view.addItem(self.coh_overlay)
         self.render_curves = ChainMap(self.curves, {'coherence-overlay': self.coh_overlay,
                                                    'impulse-preview': self.impulse_curve})
-        def sync_overlay():
-            self.coh_view.setGeometry(mag.vb.sceneBoundingRect()); self.coh_view.linkedViewChanged(mag.vb,self.coh_view.XAxis)
-        mag.vb.sigResized.connect(sync_overlay); sync_overlay()
+        def sync_overlay_geometry():
+            self.coh_view.setGeometry(mag.vb.sceneBoundingRect())
+        mag.vb.sigResized.connect(sync_overlay_geometry); sync_overlay_geometry()
+        for k in TF_PLOTS:
+            self.plots[k].getViewBox().sigXRangeChanged.connect(self.sync_tf_frequency_range)
         for k in ('phase','coh','rta'):
             self.plots[k].showAxis('right'); self.plots[k].getAxis('right').setWidth(54); self.plots[k].getAxis('right').setStyle(showValues=False)
         split.addWidget(center)
@@ -386,12 +416,15 @@ class Window(Q.QMainWindow):
         self.button(dl,'Close',self.settings.hide)
         config.addSeparator(); config.addAction('Audio settings',lambda:self.open_settings(0)); config.addAction('EQ / Phase',lambda:self.open_settings(1)); config.addAction('System analysis',lambda:self.open_settings(2)); config.addAction('AI',lambda:self.open_settings(3)); config.addAction('Report',lambda:self.open_settings(4))
         split.addWidget(right); split.setStretchFactor(0,0); split.setStretchFactor(1,1); split.setStretchFactor(2,0); split.setSizes([180,1080,280])
+        for splitter in (split, self.graph_split):
+            for index in range(1, splitter.count()):
+                splitter.handle(index).setEnabled(False)
 
         footer=Q.QHBoxLayout(); outer.addLayout(footer)
         self.status=Q.QLabel('Stopped'); self.status.setObjectName('muted'); outer.addWidget(self.status)
         self.notification_label=Q.QLabel(); self.notification_label.setWordWrap(True); outer.addWidget(self.notification_label)
         self.button(footer,'Reset Avg',self.reset_average); self.button(footer,'Reset zoom',self.reset_zoom)
-        self.button(footer,'dB +',lambda:self.zoom_db(.8)); self.button(footer,'dB −',lambda:self.zoom_db(1.25))
+        self.button(footer,'dB +',lambda:self.zoom_db(.8))
         for label,panel in [('Data bar',left),('Control bar',right)]:
             b=self.button(footer,label,lambda checked,w=panel:w.setVisible(checked)); b.setCheckable(True); b.setChecked(True)
         self.list.itemSelectionChanged.connect(self.clear_analysis)
@@ -411,7 +444,7 @@ class Window(Q.QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(25)
         self.render_timer=C.QTimer(self); self.render_timer.setTimerType(C.Qt.TimerType.PreciseTimer)
-        self.render_timer.timeout.connect(self.render_live_frame); self.render_timer.start(16)
+        self.render_timer.timeout.connect(self.render_live_frame); self.render_timer.start(LIVE_RENDER_INTERVAL_MS)
         self.language_ui=LanguageUI(self,self.language_button)
         self.refresh(force=True)
         self.redraw()
@@ -497,10 +530,11 @@ class Window(Q.QMainWindow):
 
     def export_support_report(self):
         engine=self.engine
-        counters={key: getattr(engine,key) for key in ('input_gaps','output_gaps','queue_gaps')} if engine else {}
+        counters=engine.diagnostics() if engine else self.last_audio_counters
         report=render_support_report(
             (notice.code for notice in self.notices.history if notice.level!='INFO'),
             safe_audio=safe_audio_requested(),state=self.audio_state,counters=counters,
+            last_stop_reason=(engine.stop_reason if engine else None) or self.last_audio_stop_reason,
         )
         if not self.confirm('SUPPORT_EXPORT_CONFIRM',report.strip()):
             return
@@ -538,7 +572,8 @@ class Window(Q.QMainWindow):
             if np.count_nonzero(band&(trace.coh>=.6))<16: active.add('LOW_COHERENCE')
         for code in active-self.health_active: self.notify(code)
         self.health_active=active
-        for field,code in (('input_gaps','INPUT_GAP'),('output_gaps','OUTPUT_UNDERRUN'),('queue_gaps','QUEUE_GAP')):
+        for field,code in (('input_gaps','INPUT_GAP'),('output_gaps','OUTPUT_UNDERRUN'),('queue_gaps','QUEUE_GAP'),
+                           ('dsp_errors','DSP_BLOCK_DROPPED')):
             count=getattr(engine,field)
             now=time.monotonic()
             if count>self.health_counts.get(field,0) and now-self.health_last.get(code,float('-inf'))>=5:
@@ -575,16 +610,18 @@ class Window(Q.QMainWindow):
             self.spectro=Q.QDialog(self); self.spectro.setWindowTitle('Live Spectrograph — MIC RMS/bin'); self.spectro.resize(840,430)
             layout=Q.QVBoxLayout(self.spectro)
             self.spectro_note=Q.QLabel('60 s history · newest at top · -100 to -20 dBFS RMS/bin · blank = no new FFT'); self.spectro_note.setWordWrap(True); layout.addWidget(self.spectro_note)
-            graph=pg.PlotWidget(); graph.setBackground('#121212'); layout.addWidget(graph,1)
+            graph=pg.PlotWidget(viewBox=ZoomInViewBox(FREQUENCY_VIEW),enableMenu=False); graph.setBackground('#121212'); layout.addWidget(graph,1)
             graph.setLabel('bottom','Frequency (Hz)'); graph.setLabel('left','Seconds ago')
             graph.getAxis('bottom').setTicks([[(float(np.log10(f)),f'{f/1000:g}k' if f>=1000 else f'{f:g}') for f in (31.5,63,125,250,500,1000,2000,4000,8000,16000)]])
-            graph.setXRange(np.log10(20),np.log10(20000),padding=0); graph.setYRange(-60,0,padding=0); graph.getViewBox().disableAutoRange()
+            graph.setYRange(-60,0,padding=0); graph.getViewBox().disableAutoRange()
             self.spectro_image=pg.ImageItem(axisOrder='row-major'); graph.addItem(self.spectro_image)
             cmap=pg.ColorMap(np.array([0.,.25,.5,.75,1.]),np.array([[0,0,0,255],[27,30,110,255],[0,130,135,255],[245,188,35,255],[255,245,210,255]],dtype=np.ubyte))
             self.spectro_image.setLookupTable(cmap.getLookupTable(nPts=256)); self.spectro_grid=np.linspace(np.log10(20),np.log10(20000),384)
             self.spectro_data=np.full((120,384),np.nan,dtype=np.float32)
             self.spectro_image.setImage(self.spectro_data,autoLevels=False,levels=(-100,-20)); self.spectro_image.setRect(C.QRectF(np.log10(20),-60,3,60))
-            bar=Q.QHBoxLayout(); layout.addLayout(bar); self.button(bar,'Clear history',self.clear_spectrograph); self.button(bar,'Close',self.spectro.hide)
+            bar=Q.QHBoxLayout(); layout.addLayout(bar); self.button(bar,'Clear history',self.clear_spectrograph)
+            self.button(bar,'Reset zoom',lambda:graph.setXRange(*FREQUENCY_VIEW,padding=0))
+            self.button(bar,'Close',self.spectro.hide)
         self.spectro.show(); self.spectro.raise_()
 
     def clear_spectrograph(self):
@@ -659,9 +696,21 @@ class Window(Q.QMainWindow):
     def zoom_db(self,factor):
         vb=self.plots['mag'].getViewBox(); lo,hi=vb.viewRange()[1]; mid=(lo+hi)/2; half=float(np.clip((hi-lo)*factor/2,3,60)); vb.setYRange(mid-half,mid+half,padding=0)
 
+    def sync_tf_frequency_range(self, source, limits):
+        limits = list(limits)
+        for kind in TF_PLOTS:
+            view = self.plots[kind].getViewBox()
+            if view is not source and view.viewRange()[0] != limits:
+                view.setXRange(*limits, padding=0)
+        if self.coh_view.viewRange()[0] != limits:
+            self.coh_view.setXRange(*limits, padding=0)
+
     def reset_zoom(self):
-        for k,yrange in [('phase',(-180,180)),('mag',(-18,18)),('coh',(0,100)),('rta',(-120,0))]:
-            g=self.plots[k]; g.setXRange(np.log10(20),np.log10(20000),padding=0); g.setYRange(*yrange,padding=0)
+        for kind, yrange in PLOT_LEVEL_RANGES.items():
+            plot = self.plots[kind]
+            plot.setXRange(*FREQUENCY_VIEW, padding=0)
+            plot.setYRange(*yrange, padding=0)
+        self.impulse.setXRange(*IMPULSE_VIEW, padding=0)
 
     def register_plot_cursor(self, plot, kind):
         pen = pg.mkPen('#839494', width=1, style=C.Qt.PenStyle.DashLine)
@@ -784,7 +833,7 @@ class Window(Q.QMainWindow):
         if phase is None:
             faint_phase=plot_value('phase','°',1,dim=True)
             phase=f'{faint_phase} (low coherence)' if faint_phase else '— °'
-        coherence_pct = t.coh[j] * 100
+        coherence_pct = self.display_coherence(t)[j] * 100
         if k in ('mag', 'phase') and 'mag' in self.visible_plots:
             log_freq, displayed = self.coh_overlay.getOriginalDataset()
             if log_freq is not None and displayed is not None and len(log_freq) > 1 and log_freq[0] <= x <= log_freq[-1]:
@@ -840,7 +889,7 @@ class Window(Q.QMainWindow):
         return super().nativeEvent(event_type,message)
 
     def refresh(self,force=False):
-        if self.transport.state!=MeasurementState.IDLE or self.audio_fault or time.monotonic()<self.restart_after: return
+        if self.transport.state!=MeasurementState.IDLE or self.audio_fault or self.shutdown_pending is not None or time.monotonic()<self.restart_after: return
         self.last_device_scan=time.monotonic()
         try:
             hosts=sd.query_hostapis(); devs=sd.query_devices(); inputs=[]; outputs=[]
@@ -914,7 +963,7 @@ class Window(Q.QMainWindow):
 
     def output_channels(self,*_):
         d=self.output_device.currentData(); outputs=d[1] if d else 0
-        idle=self.audio_state=='idle' and not self.audio_fault and time.monotonic()>=self.restart_after
+        idle=self.audio_state=='idle' and not self.audio_fault and self.shutdown_pending is None and time.monotonic()>=self.restart_after
         blocker=C.QSignalBlocker(self.noise_output)
         self.noise_output.setMaximum(max(1,outputs) if outputs else 2)
         del blocker
@@ -942,7 +991,7 @@ class Window(Q.QMainWindow):
             self.generator_note.setText('Playing pink noise' if playing else 'Muted · press On')
 
     def sync_audio_buttons(self):
-        idle=self.transport.state==MeasurementState.IDLE and not self.audio_fault and not self.busy and time.monotonic()>=self.restart_after
+        idle=self.transport.state==MeasurementState.IDLE and not self.audio_fault and self.shutdown_pending is None and not self.busy and time.monotonic()>=self.restart_after
         for w in self.controls+[self.refresh_btn,self.run_btn,self.demo_btn,self.auto_device]: w.setEnabled(idle)
         if idle: self.channels()
         running=self.audio_state=='running'
@@ -960,7 +1009,7 @@ class Window(Q.QMainWindow):
         self.engine_name.setText('TF 1 · HOLD' if self.held else 'TF 1 · DEMO' if running and getattr(self,'demo',False) else ((device_detection.vendor(self.device.currentText()) or 'TF 1').title() if self.device.currentData() else 'TF 1'))
 
     def start(self,demo):
-        if self.transport.state!=MeasurementState.IDLE or self.audio_fault or time.monotonic()<self.restart_after or self.engine is not None: return
+        if self.transport.state!=MeasurementState.IDLE or self.audio_fault or self.shutdown_pending is not None or time.monotonic()<self.restart_after or self.engine is not None: return
         if self.busy:return self.err('Wait for the current background operation to finish','JOB_BUSY')
         self.audio_state='starting'; self.sync_audio_buttons()
         eng=None
@@ -977,7 +1026,7 @@ class Window(Q.QMainWindow):
             noise_output=self.noise_output.value()-1 if not demo and output else None
             eng=AudioEngine(int(self.fs.currentText()),int(self.n.currentText()))
             eng.dsp.average_depth=int(self.average.currentText()); self.clear_rms(); self.held=False; self.started_at=time.monotonic(); self.elapsed=0.
-            logging.info('Audio start demo=%s device=%s fs=%s fft=%s noise=%s REF=%s MIC=%s',demo,self.device.currentText(),self.fs.currentText(),self.n.currentText(),noise_output is not None,self.ref.value(),self.mic.value())
+            logging.info('Audio start demo=%s host=%s fs=%s fft=%s noise=%s REF=%s MIC=%s',demo,d[3] if d and not demo else '-',self.fs.currentText(),self.n.currentText(),noise_output is not None,self.ref.value(),self.mic.value())
             self.route_note.setText(f'REF input {self.ref.value()} / MIC input {self.mic.value()}. Run Check routing with broadband signal present.')
             eng.start(None if demo else d[0],self.ref.value()-1,self.mic.value()-1,demo,noise_output=noise_output,noise_pair=self.paired_output(),output_device=output[0] if noise_output is not None else None)
             if eng.stream is not None: logging.info('Opened stream: sample rate=%s latency=%s',eng.stream.samplerate,eng.stream.latency)
@@ -988,13 +1037,15 @@ class Window(Q.QMainWindow):
             self.generator_note.setText('Demo · no output' if demo else 'Muted · press On' if eng.generator_available else 'Stop, select output')
             self.status.setText('DEMO — synthetic signal' if demo else 'LIVE — hardware input')
         except Exception as e:
-            logging.exception('Audio start failed')
+            logging.error('Audio start failed: type=%s',type(e).__name__)
             if eng is not None:
-                try: eng.stop()
-                except Exception: self.audio_fault=True; logging.exception('Failed startup cleanup')
+                if eng.stop_reason is None:
+                    try: eng.stop()
+                    except AppError as error: logging.warning('Audio startup cleanup returned %s',error.code)
+                self.record_audio_shutdown(eng,reset_streak=False)
             self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
             code=getattr(e,'code',None) or ('NO_DEVICE' if not demo and d is None else 'SAMPLE_RATE_MISMATCH' if 'sample rate' in str(e).lower() else 'AUDIO_START')
-            self.err(e,'AUDIO_STOP' if self.audio_fault else code)
+            self.notify(code,type(e).__name__,modal=True)
         finally:
             if self.audio_state=='starting': self.audio_state='idle'
             self.sync_audio_buttons()
@@ -1011,17 +1062,34 @@ class Window(Q.QMainWindow):
         try:
             logging.info('Audio stop')
             eng.stop()
-        except Exception as e:
-            self.audio_fault=True; valid=False; logging.exception('Audio shutdown failed')
-            self.report.setPlainText(str(e)+' — restart application before using audio again')
-            self.notify('AUDIO_STOP',str(e),modal=True)
+        except AppError as error:
+            valid=False
+            logging.warning('Audio stop returned %s',error.code)
         finally:
+            if self.record_audio_shutdown(eng):
+                valid=False
             self.engine=None; self.audio_state='idle'; self.restart_after=time.monotonic()+3
             self.status.setText('Audio fault — restart application' if self.audio_fault else 'Stopped — driver cooldown (3 s)')
             self.update_meters(); self.sync_audio_buttons()
         if not valid:
             self.live=None; self.last=None; self.clear_eq()
         if valid and self.live is not None and self.auto_review.isChecked() and not getattr(self,'closing',False): self.review_live()
+
+    def record_audio_shutdown(self,engine,*,reset_streak=True):
+        self.last_audio_stop_reason=engine.stop_reason
+        self.last_audio_counters=engine.diagnostics()
+        pending=not engine.shutdown_finished.is_set()
+        if pending:
+            self.shutdown_pending=engine
+        if not engine.shutdown_errors and not pending:
+            if reset_streak: self.shutdown_failures=0
+            return False
+        self.shutdown_failures+=1
+        self.audio_fault=self.shutdown_failures>=SHUTDOWN_ERROR_LIMIT
+        code='AUDIO_STOP_LIMIT' if self.audio_fault else 'AUDIO_STOP_PENDING' if pending else 'AUDIO_STOP'
+        self.notify(code, str(self.last_audio_stop_reason), modal=self.audio_fault)
+        self.report.setPlainText(f'[{code}] stop_reason={self.last_audio_stop_reason}')
+        return True
 
     def audio_command(self,kind,value=None):
         if self.audio_state!='running' or not self.engine: return self.err('Start measurement first')
@@ -1057,11 +1125,15 @@ class Window(Q.QMainWindow):
     def reset_average(self): self.audio_command('reset')
     def tick(self):
         now=time.monotonic()
+        if self.shutdown_pending is not None and self.shutdown_pending.shutdown_finished.is_set():
+            self.last_audio_counters=self.shutdown_pending.diagnostics()
+            self.shutdown_pending=None
+            self.restart_after=max(self.restart_after,now+3)
         self.update_spectrograph(now)
-        if self.audio_state=='idle' and not self.audio_fault and now>=self.restart_after and (now-self.last_device_scan>=5 or self.device_change_pending and now-self.last_device_scan>=1): self.refresh()
+        if self.audio_state=='idle' and not self.audio_fault and self.shutdown_pending is None and now>=self.restart_after and (now-self.last_device_scan>=5 or self.device_change_pending and now-self.last_device_scan>=1): self.refresh()
         seconds=int(now-self.started_at if self.started_at is not None else self.elapsed)
         if not self.timer_label.isHidden(): self.timer_label.setText(f'{seconds//60:02d}:{seconds%60:02d}')
-        if self.audio_state=='idle' and not self.audio_fault and self.restart_after and now>=self.restart_after:
+        if self.audio_state=='idle' and not self.audio_fault and self.shutdown_pending is None and self.restart_after and now>=self.restart_after:
             self.restart_after=0.; self.sync_audio_buttons(); self.status.setText('Ready — stopped')
         if self.audio_state=='running' and self.engine:
             e=self.engine
@@ -1087,10 +1159,12 @@ class Window(Q.QMainWindow):
                         self.notify('DELAY_FOUND',f'{self.delay.value():.3f} ms')
             except queue.Empty: pass
             if e.stop_event.is_set():
-                reason=e.callback_fault or e.stream_error or 'Audio worker stopped'
-                logging.error('Audio interrupted: %s | input gaps=%s output gaps=%s queue gaps=%s',reason,e.input_gaps,e.output_gaps,e.queue_gaps)
+                reason=str(e.stop_reason)
+                logging.error('Audio interrupted: reason=%s diagnostics=%s',reason,e.diagnostics())
                 code=e.failure_code or 'DEVICE_LOST'
-                self.stop(); self.status.setText('Audio interrupted — see report'); self.notify(code,reason,modal=True)
+                self.stop(); self.status.setText('Audio interrupted — see report')
+                self.report.appendPlainText(f'[{code}] stop_reason={reason}')
+                self.notify(code,reason,modal=True)
                 return
             if self.track_btn.isChecked() and not self.held and not e.clipping and now-self.track_at>=2.5:
                 self.track_at=now
@@ -1108,10 +1182,6 @@ class Window(Q.QMainWindow):
             if now-self.last_health_log>=5:
                 self.last_health_log=now
                 logging.info('Audio health: frames=%s ref=%.1f mic=%.1f input_gaps=%s output_gaps=%s queue_gaps=%s queue_depth=%s callback_max_ms=%.3f callback_slow=%s callback_max_interval_ms=%.3f last_output_gap=%s',e.frames,*e.levels,e.input_gaps,e.output_gaps,e.queue_gaps,e.blocks.qsize(),e.callback_max_ms,e.callback_slow,e.callback_max_interval_ms,e.output_last_gap_status)
-            current=e.latest if e.latest_epoch==e.input_epoch else None
-            if not self.held and current is not self.last_source and now-self.last_plot_at>=.025:
-                self.last_source=current;current=self.calibrated(current)
-                self.last_plot_at=now; self.last=current; self.live=current; self.redraw(live_only=True)
         try:
             while True:
                 callback,ok,result=self.jobs.get_nowait(); self.busy=False; self.sync_audio_buttons()
@@ -1119,17 +1189,36 @@ class Window(Q.QMainWindow):
                 if ok: callback(result)
                 else: self.err(result)
         except queue.Empty: pass
+    def generator_display_limited(self):
+        return self.engine is not None and self.engine.noise_gain>0
+
+    def display_coherence(self, trace):
+        """Use the classic coherence for plots after the FFT has warmed up."""
+        if trace.coh_raw is None:
+            return trace.coh
+        if trace is self.live and self.engine is not None and self.engine.frames < 4:
+            return trace.coh
+        return trace.coh_raw
+
     def render_live_frame(self):
-        if self.audio_state!='running' or self.held or not self.stable_display.isChecked(): return
+        engine = self.engine
+        if self.audio_state != 'running' or self.held or engine is None:
+            return
         now=time.monotonic()
         # Reduce visual workload if PortAudio reports new output underruns.
-        gaps=self.engine.output_gaps if self.engine else 0
+        gaps=engine.output_gaps
         previous=getattr(self,'render_gap_count',0)
         if gaps>previous: self.render_backoff_until=now+5.
         self.render_gap_count=gaps
-        interval=33 if now<getattr(self,'render_backoff_until',0.) else 16
+        interval = (UNDERRUN_RENDER_INTERVAL_MS if now < getattr(self, 'render_backoff_until', 0.)
+                    else LIVE_RENDER_INTERVAL_MS)
         if self.render_timer.interval()!=interval: self.render_timer.setInterval(interval)
-        if self.render_transition.moving(now):
+        current = engine.latest if engine.latest_epoch == engine.input_epoch else None
+        if current is not self.last_source:
+            self.last_source = current
+            self.live = self.last = self.calibrated(current)
+            self.redraw(live_only=True)
+        elif self.stable_display.isChecked() and self.render_transition.moving(now):
             self.render_transition.draw(now,self.render_curves)
             self.refresh_plot_cursor(now)
 
@@ -1145,22 +1234,39 @@ class Window(Q.QMainWindow):
         gated = kind in ('phase', 'mag')
         threshold = self.plot_coherence.value() / 100
         confidence=np.clip(np.nan_to_num(coherence,nan=0.),0,1) if gated else coherence
+        limited=live_key is not None and self.generator_display_limited()
+        points=GENERATOR_PLOT_POINTS if limited else 3072
         regular_grid = bool(bands and len(frequencies)>1)
         curve.regular_grid = regular_grid
         if faint_curve is not None: faint_curve.regular_grid = regular_grid
         if regular_grid:
             grid = self.octave_grids.get(kind)
-            if grid is None or not grid.matches(frequencies, bands):
-                grid = self.octave_grids[kind] = OctaveGrid(frequencies, bands)
+            if grid is None or not grid.matches(frequencies, bands, points):
+                grid = self.octave_grids[kind] = OctaveGrid(frequencies, bands, points)
             frequencies,values,confidence=octave_smooth(frequencies,values,confidence,bands,kind,grid=grid)
-        if gated:
+        elif limited and len(frequencies)>points:
+            sampler=self.log_display_grids.get(kind)
+            if sampler is None or not np.array_equal(frequencies,sampler.source):
+                sampler=self.log_display_grids[kind]=LogDisplayGrid(frequencies,points)
+            frequencies,values,confidence=sampler.apply(values,confidence,gated)
+        animate = live_key is not None and self.stable_display.isChecked()
+        if animate:
+            now=time.monotonic()
+            if gated:
+                valid = np.isfinite(values) & (confidence > 0)
+                if threshold > 0:
+                    confidence = self.display_average.apply(
+                        (*live_key, 'confidence'), frequencies, np.where(valid, confidence, np.nan), now
+                    )
+                values = np.where(valid, values, np.nan)
+            values = self.display_average.apply(
+                live_key, frequencies, values, now, phase, power=kind in ('mag', 'rta')
+            )
+        if gated and (threshold > 0 or not animate):
             strong,dim=split_confidence(values,confidence,threshold,self.clarity.value() if faint_curve is not None else 0)
         else: strong,dim=values,None
-        if live_key is not None and self.stable_display.isChecked():
-            now=time.monotonic()
+        if animate:
             duration = self.live_transition_duration()
-            strong=self.display_average.apply(live_key,frequencies,strong,now,phase,power=kind in ('mag','rta'))
-            if dim is not None and faint_curve is not None: dim=self.display_average.apply((live_key,'dim'),frequencies,dim,now,phase,power=kind in ('mag','rta'))
             self.render_transition.submit(live_key,curve,frequencies,strong,now,phase,duration=duration)
             if faint_curve is not None and dim is not None:
                 self.render_transition.submit((*live_key,'dim'),faint_curve,frequencies,dim,now,phase,duration=duration)
@@ -1183,14 +1289,16 @@ class Window(Q.QMainWindow):
             if item is not None and item.checkState()==C.Qt.CheckState.Checked: entries.append((f't{i}',t))
         if self.focus_names is not None: entries=[(ident,t) for ident,t in entries if any(t is focus for focus in self.focus_names)]
         desired={key for key in self.curves if live_only and key[0] != 'live'}
+        show_dim = self.plot_coherence.value() > 0 and self.clarity.value() > 0
         for id,t in entries:
             color = LIVE_TRACE_COLOR if id == 'live' else t.color
             width = 2 if id == 'live' else 1.5
             positive = slice(np.searchsorted(t.f, 0, side='right'), None)
+            coherence = self.display_coherence(t)
             for k,g in self.plots.items():
                 if k not in self.visible_plots:
                     continue
-                key=(id,k); desired.add(key); y=getattr(t,k); y=y*100 if k=='coh' else y
+                key=(id,k); desired.add(key); y=coherence*100 if k=='coh' else getattr(t,k)
                 if k=='phase':
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
                 if key not in self.curves:
@@ -1198,7 +1306,7 @@ class Window(Q.QMainWindow):
                 elif not live_only:
                     self.curves[key].setPen(pg.mkPen(color, width=width))
                 faint_curve = None
-                if k in ('mag','phase') and self.clarity.value()>0:
+                if k in ('mag','phase') and show_dim:
                     faint_key = (id, k, 'dim')
                     desired.add(faint_key)
                     faint_color = pg.mkColor(color)
@@ -1215,9 +1323,10 @@ class Window(Q.QMainWindow):
                     except ValueError: self.curves[key].setData([],[]); continue
                     self.set_curve_data(self.curves[key],k,ff,yy,np.ones(len(ff)),live_key=key if live_only and id=='live' else None)
                 else:
-                    self.set_curve_data(self.curves[key], k, t.f[positive], y[positive], t.coh[positive], faint_curve, live_key=key if live_only and id=='live' else None)
+                    self.set_curve_data(self.curves[key], k, t.f[positive], y[positive], coherence[positive], faint_curve, live_key=key if live_only and id=='live' else None)
         if self.preview and not live_only:
             t,filters=self.preview; d,ph=eq_curve(t.f,t.fs,filters); mask=t.f>0
+            coherence = self.display_coherence(t)
             for k,y in [('mag',t.mag+d),('phase',(t.phase+ph+180)%360-180)]:
                 if k not in self.visible_plots:
                     continue
@@ -1225,7 +1334,7 @@ class Window(Q.QMainWindow):
                     if self.phase_reference is not None: y=(y+360*t.f*(self.phase_reference-t.delay_samples/t.fs)+180)%360-180
                 key=('preview',k); desired.add(key)
                 if key not in self.curves: self.curves[key]=frequency_curve(self.plots[k], pg.mkPen('#ffffff',width=2,style=C.Qt.PenStyle.DashLine), k)
-                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], t.coh[mask])
+                self.set_curve_data(self.curves[key], k, t.f[mask], y[mask], coherence[mask])
         for key in set(self.curves)-desired: self.plots[key[1]].removeItem(self.curves.pop(key))
         self.update_auxiliary(live_only)
         now = time.monotonic()
@@ -1242,11 +1351,13 @@ class Window(Q.QMainWindow):
         animate = live_only and t is self.live and self.stable_display.isChecked()
         now = time.monotonic()
         if 'mag' in self.visible_plots:
-            mask=(t.f>=20)&(t.f<=20000)&np.isfinite(t.coh)
-            f=t.f[mask]; values=t.coh[mask]*100
+            coherence = self.display_coherence(t)
+            mask=(t.f>=20)&(t.f<=20000)&np.isfinite(coherence)
+            f=t.f[mask]; values=coherence[mask]*100
             if len(f)>1:
                 # Keep narrow coherence dips visible; Stable display already averages over time.
-                grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),3072)
+                points=GENERATOR_PLOT_POINTS if live_only and self.generator_display_limited() else 3072
+                grid=np.linspace(np.log10(f[0]),np.log10(f[-1]),points)
                 values=np.interp(grid,np.log10(f),values)
                 if animate:
                     values = self.display_average.apply('coherence-overlay', grid, values, now)
@@ -1260,12 +1371,16 @@ class Window(Q.QMainWindow):
         if self.impulse_pane.isHidden() or (live_only and now-self.last_impulse_at<.5): return
         self.last_impulse_at=now
         ms,y=impulse_preview(t)
+        plotted_ms,plotted_y=ms,y
+        if live_only and self.generator_display_limited() and len(ms)>GENERATOR_PLOT_POINTS:
+            subsample=np.linspace(0,len(ms)-1,GENERATOR_PLOT_POINTS,dtype=int)
+            plotted_ms,plotted_y=ms[subsample],y[subsample]
         if animate and len(ms):
-            self.render_transition.submit('impulse-preview', self.impulse_curve, ms, y, now,
+            self.render_transition.submit('impulse-preview', self.impulse_curve, plotted_ms, plotted_y, now,
                                           duration=self.live_transition_duration(minimum_interval=.5))
         else:
             self.render_transition.discard('impulse-preview')
-            self.impulse_curve.setData(ms,y)
+            self.impulse_curve.setData(plotted_ms,plotted_y)
         self.impulse_curve.setPen(pg.mkPen(LIVE_TRACE_COLOR if t is self.live else t.color, width=1.5))
         self.impulse_note.setText(t.name+f' | compensation {t.delay_samples*1000/t.fs:+.3f} ms · residual peak {ms[np.argmax(abs(y))]:+.3f} ms (estimate)' if len(ms) else 'Insufficient coherent data for impulse preview')
         if t.positions>1:self.impulse_note.setText(self.language_ui.tr_text('Magnitude-only position average; no phase or impulse'))
@@ -1312,7 +1427,7 @@ class Window(Q.QMainWindow):
         if self.engine and self.engine.clipping: return self.notify('CLIPPING',modal=True)
         if self.engine and self.engine.dsp.input_silent: return self.notify('WEAK_SIGNAL',modal=True)
         t=self.calibrated(self.engine.coherent_snapshot()) if self.engine else self.live
-        if t is None or (self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.stop_event.is_set())) or np.count_nonzero((t.f>=20)&(t.f<=20000)&(t.coh>=.6)&np.isfinite(t.mag)&np.isfinite(t.phase))<16: return self.err('Wait for valid coherent REF/MIC measurement (4+ FFT frames)')
+        if t is None or (self.engine and (self.engine.frames<4 or self.engine.clipping or self.engine.stop_event.is_set())) or np.count_nonzero((t.f>=20)&(t.f<=20000)&analysis_bins(t,phase=True,min_coherence=.6))<16: return self.err('Wait for valid coherent REF/MIC measurement (4+ FFT frames)')
         # Freeze the checked trace before opening the naming dialog.
         snapshot=t.clone(t.name,t.color)
         if len(self.traces)>=200:return self.err('200 trace limit','CAPTURE_LIMIT')
@@ -1510,7 +1625,7 @@ class Window(Q.QMainWindow):
             self.job(lambda:ai.analyze_system(result,points,key,model,language=language),lambda answer:self.report.appendPlainText('\nAI\n'+self.notices.redactor.scrub(answer)))
         except Exception as e:self.err(e)
     def driver_dialog(self):
-        if self.audio_state!='idle' or self.audio_fault or time.monotonic()<self.restart_after: return self.err('Wait for audio shutdown or restart the app before driver operations')
+        if self.audio_state!='idle' or self.audio_fault or self.shutdown_pending is not None or time.monotonic()<self.restart_after: return self.err('Wait for audio shutdown or restart the app before driver operations')
         if self.busy:return self.err('Another background operation is running')
         box=Q.QMessageBox(self); box.setWindowTitle('Driver Manager'); box.setText('Detect Windows audio hardware / installed ASIO drivers. Scan and download applicable audio drivers from Windows Update; no automatic installation.'); inv=box.addButton('Inventory',Q.QMessageBox.ButtonRole.ActionRole); scan=box.addButton('Scan updates',Q.QMessageBox.ButtonRole.ActionRole); settings=box.addButton('Windows Update',Q.QMessageBox.ButtonRole.ActionRole); box.addButton(Q.QMessageBox.StandardButton.Cancel); box.exec()
         if box.clickedButton()==inv:self.job(lambda:drivers.windows_driver('inventory'),lambda r:self.report.setPlainText(json.dumps(r,ensure_ascii=False,indent=2)))
